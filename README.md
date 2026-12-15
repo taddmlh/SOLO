@@ -1,0 +1,2 @@
+# SOLO
+Guitar solo transcriber
