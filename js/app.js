@@ -1,0 +1,1678 @@
+
+const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
+let data=[],events=[],history=[],A=null,B=null,editing=false,busy=false,demo=true,url,idx=-1,dirty=true
+let concertMovie,concertData,embedded,ready,pcm
+function spectrum(s,k){
+ const N=2048,r=new Float64Array(N),q=new Float64Array(N)
+ for(let i=0;i<960;i++)r[i]=(s[k+i-480]||0)*(.5-.5*Math.cos(i*Math.PI/480))
+ for(let i=1,j=0;i<N;i++){let bit=N>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j){let x=r[i];r[i]=r[j];r[j]=x}}
+ for(let n=2;n<=N;n*=2){let c=Math.cos(-2*Math.PI/n),d=Math.sin(-2*Math.PI/n)
+ for(let i=0;i<N;i+=n){let a=1,b=0;for(let j=i;j<i+n/2;j++){let h=j+n/2,x=a*r[h]-b*q[h],y=b*r[h]+a*q[h];r[h]=r[j]-x;q[h]=q[j]-y;r[j]+=x;q[j]+=y;let t=a*c-b*d;b=b*c+a*d;a=t}}}
+ for(let i=0;i<1024;i++)r[i]=Math.hypot(r[i],q[i])
+ return r
+}
+function spectral(s,k,low,side=null){
+ let r=spectrum(s,k),N=2048,raw=[]
+ if(side){
+ let q=spectrum(side,k)
+ for(let i=13;i<222;i++)if(r[i]>r[i-1]&&r[i]>=r[i+1]){
+ let bin=i+.5*(r[i-1]-r[i+1])/(r[i-1]-2*r[i]+r[i+1])
+ raw.push([bin*12000/N,r[i]])
+ }
+ raw.sort((a,b)=>b[1]-a[1]);raw.length=Math.min(12,raw.length)
+ for(let i=0;i<1024;i++)r[i]*=.12+.88/(1+(q[i]/(.03+r[i])/.38)**3)
+ }
+ let best=0,f=0
+ for(let i=Math.round(low*N/12000);i<222;i++)if(r[i]>r[i-1]&&r[i]>=r[i+1]){
+ let p=i+.5*(r[i-1]-r[i+1])/(r[i-1]-2*r[i]+r[i+1]),score=r[i]
+ for(let j=2;j<=4;j++){let z=Math.round(j*p);score+=Math.min(r[i]*2,Math.max(r[z-1],r[z],r[z+1]))*.85/Math.sqrt(j)}
+ if(score>best){best=score;f=p*12000/N}}
+ // Test lower fundamentals even when their first partial is missing.
+ let alternatives=[]
+ for(let div of [2,3,4]){
+ let hz=f/div;if(hz<low)continue
+ let peaks=[]
+ for(let j=1;j<=9;j++){
+ let z=Math.round(hz*j*N/12000)
+ peaks.push(Math.max(...r.slice(z-2,z+3)))
+ }
+ let main=peaks[div-1],odd=peaks.filter((x,k)=>(k+1)%div&&x>main*.22).length
+ if(odd>=2||peaks[0]>main*.32)alternatives.push([Math.round(hz),odd+Math.min(1,peaks[0]/main)])
+ }
+ let peaks=[]
+ for(let i=12;i<715;i++)if(r[i]>r[i-1]&&r[i]>=r[i+1]&&r[i]>best*.035){
+ let bin=i+.5*(r[i-1]-r[i+1])/(r[i-1]-2*r[i]+r[i+1])
+ peaks.push([bin*12000/N,r[i]])
+ }
+ return [Math.round(f),Math.round(best*10),alternatives,peaks,raw]
+}
+function wire(F,D,nut,k){
+ let base=F+D*(1.052**k-1)/.052
+ return nut?base+(nut-F-D*(1.052**22-1)/.052)*(k/22)**3:base
+}
+// Sample the six string paths in the coordinate system of the fitted neck.
+// Grow warm fingertip regions across adjacent clipped highlights.
+function fingerMask(px,flip,F,D,K,Y,S,nut,index){
+ const start=Math.max(1,Math.floor(index)-4),end=Math.min(22,start+12),mask=[]
+ const skin=new Uint8Array(600*450),queue=[]
+ let xl=Math.max(1,Math.floor(wire(F,D,nut,22-end)-25)),xr=Math.min(598,Math.ceil(wire(F,D,nut,23-start)+26))
+ for(let x=xl;x<=xr;x++){
+ let top=Math.round(Y+S*(x-300))
+ for(let y=Math.max(1,top-8);y<Math.min(449,top+5*D+7);y++){
+ let k=y*600+x,i=4*(y*600+(flip?599-x:x)),r=px[i],g=px[i+1],b=px[i+2]
+ if(r>166&&r-g>17&&r-g<105&&g>b+5&&b>55){skin[k]=1;queue.push(k)}
+ else if(r>228&&g>183&&b<=g+3&&r>=g)skin[k]=2
+ }
+ }
+ for(let n=0;n<10&&queue.length;n++){
+ let count=queue.length
+ for(let a=0;a<count;a++)for(let j of [-1,1,-600,600]){
+ let k=queue[a]+j
+ if(skin[k]===2){skin[k]=1;queue.push(k)}
+ }
+ queue.splice(0,count)
+ }
+ for(let f=start;f<=end;f++)for(let s=0;s<6;s++){
+ let covered=0,visible=0,total=0
+ for(let a=0;a<11;a++)for(let b=-3;b<=3;b++){
+ let x=wire(F,D,nut,22-f+.1+a*.078),r=(.39+(5-s)*.68+b*.095)*D-19
+ let xx=Math.round(x+K*r),yy=Math.round(Y+S*(x-300)+19+r)
+ if(xx<0||xx>=600||yy<0||yy>=450)continue
+ let k=yy*600+xx,i=4*(yy*600+(flip?599-xx:xx))
+ if(skin[k]===1)covered++
+ else if(px[i]<190&&px[i+2]>=px[i+1]-9)visible++
+ total++
+ }
+ mask.push(total<55?null:Math.round(100*(covered/total-.85*visible/total)))
+ }
+ return {start,mask}
+}
+function cell(d,s,f){
+ if(!d?.[8]||f<d[4]||f>d[5])return null
+ return d[8][(f-d[4])*6+s]??null
+}
+function paintCells(d,paint){
+ if(!d?.[8])return
+ for(let f=d[4];f<=d[5];f++)for(let s=0;s<6;s++){
+ let value=cell(d,s,f)
+ if(value>=28)paint(s,f,'rgba(255,162,84,'+(.16+value*.004)+')')
+ }
+}
+
+function locate(px,flip,prev){
+ const W=600,H=450,lum=new Uint8Array(W*H),skin=new Uint8Array(W*H)
+ for(let y=24;y<420;y++)for(let x=90;x<600;x++){
+ let i=4*(600*y+(flip?599-x:x)),j=y*600+x,r=px[i],g=px[i+1],b=px[i+2]
+ lum[j]=(r+g*2+b)>>2
+ skin[j]=r>146&&r-g>15&&r-g<91&&g-b>5&&b>48&&g>85?1:0
+ }
+ // Search for the long bright edge of the bass string against the background.
+ let best=0,Y=0,S=0
+ for(let m=-60;m<=36;m+=2)for(let y=98;y<315;y+=2){
+ let sum=0,s=m*.01
+ for(let x=165;x<570;x+=5){
+ let i=600*Math.round(y+s*(x-300))+x
+ if(lum[i]>181)sum+=Math.max(0,Math.min(110,lum[i]-lum[i-2400]))
+ }
+ if(sum>best){best=sum;Y=y;S=s}
+ }
+ if(best<1300)return null
+ // Find the nut where the bright string bed ends at a darker headstock.
+ let profile=new Float32Array(600),nut=0,quality=0
+ for(let x=320;x<599;x++){
+ let top=Math.round(Y+S*(x-300)),sum=0
+ for(let r=4;r<=18;r+=2)sum+=lum[(top+r)*600+x]||0
+ profile[x]=sum/8
+ }
+ for(let x=366;x<589;x++){
+ let pre=0,post=0,dark=0
+ for(let j=0;j<10;j++){pre+=profile[x-3-j];post+=profile[x+1+j]}
+ for(let j=x+5;j<Math.min(x+58,600);j++)if(profile[j]<138)dark++
+ let q=(pre-post)/10
+ if(pre>1940&&post<1910&&dark>=3&&q>57&&q>quality){nut=x;quality=q}
+ }
+ if(prev&&(Math.abs(S-prev.S)>.1||Math.abs(Y-prev.Y)>32||nut&&prev.nut&&Math.abs(nut-prev.nut)>35))prev=null
+ // Integrate contrast along projected fret wires, then fit their increasing spacing.
+ let fit=0,F,D,K,score
+ for(let slope=-S-.04;slope<=-S+.32;slope+=.06){
+ let c=new Float32Array(600)
+ for(let x=130;x<567;x++){
+ let val=0
+ for(let dy=-14;dy<=15;dy+=2){
+ let xx=Math.round(x+dy*slope),i=600*Math.round(Y+S*(x-300)+19+dy)+xx
+ if(!skin[i])val+=Math.min(130,lum[i]-(lum[i-3]+lum[i+3])/2)||0
+ }
+ c[x]=Math.max(0,val/15)
+ }
+ for(let x=132;x<332;x++){
+ if(c[x]<6)continue
+ for(let d=5.25;d<=14.25;d+=.25){
+ let q=x,gap=d,total=0,hits=0
+ for(let k=0;k<13;k++){
+ let u=Math.round(q),v=Math.max(c[u],c[u-1]*.8,c[u+1]*.8)
+ if(v>12)hits++
+ total+=Math.min(65,v)*(k<5?1:.72)
+ q+=gap;gap*=1.052
+ }
+ if(hits<5)continue
+ let gapDark=0
+ for(let r=-10;r<=10;r+=5){
+ let ix=Math.round(x-d*1.1+r*slope),iy=Math.round(Y+S*(x-300)+19+r)
+ if(lum[iy*600+ix]<70)gapDark++
+ }
+ // Require the pickup gap on the body side of the first physical wire.
+ let dark=0
+ for(let u=1;u<=1.45;u+=.1){
+ let hit=0
+ for(let r=-9;r<=9;r+=3){
+ let j=Math.round(Y+S*(x-300)+19+r)*600+Math.round(x-d*u+r*slope)
+ if(lum[j]<100&&lum[j-Math.round(d*.8)]>125)hit++
+ }
+ dark=Math.max(dark,hit)
+ }
+ total+=dark*48+gapDark*8
+ if(c[x]<18||c[Math.round(x+d)]<9)total-=92
+ // Test isolated bright inlays between the wires on frets 21, 19, 17 and 15.
+ for(let j of [1.5,3.5,5.5,7.5]){
+ let cx=x+d*(1.052**j-1)/.052,cy=Y+S*(cx-300)+19,dot=0
+ for(let r=-6;r<=9;r+=2){
+ let ix=Math.round(cx+r*slope),iy=Math.round(cy+r),i=iy*600+ix
+ let contrast=lum[i]-(lum[i-3002]+lum[i+3002])/2
+ if(contrast>dot)dot=contrast
+ }
+ total+=Math.min(36,dot*.4)
+ }
+ // A row of evenly spaced frets must terminate at the pickup, not continue into it.
+ total-=Math.min(60,c[Math.round(x-d/1.052)]||0)*1.3
+ if(prev&&d<prev.D*.81&&Math.abs(x-prev.F)>prev.D*3)total-=280
+ if(prev)total-=Math.min(65,Math.abs(x-prev.F)*2+Math.abs(d-prev.D)*12)
+ if(nut){
+ let projected=(nut-x)/d
+ total+=clamp(90-22*Math.abs(projected-37),-160,90)
+ }
+ if(total>fit){fit=total;F=x;D=d;K=slope;score=hits}
+ }
+ }
+ }
+ if(fit<95)return null
+ if(nut&&((nut-F)/D<31||(nut-F)/D>44))nut=0
+ let xs=[],h=Math.round(D*2.25)
+ for(let x=F+Math.round(D*1.6);x<585;x++){
+ let y=Math.round(Y+S*(x-300)+19)
+ for(let r=-h;r<=h;r++){
+ let xx=x+Math.round(K*r)
+ if(skin[(y+r)*600+xx])xs.push(x)
+ }
+ }
+ let hist=new Uint16Array(600)
+ for(let x of xs)hist[x]++
+ let mass=0,X=0
+ for(let x=F+15;x<578;x++){
+ let a=0;for(let j=-18;j<=18;j++)a+=hist[x+j]
+ if(a>mass){mass=a;X=x}
+ }
+ let cluster=xs.filter(x=>Math.abs(x-X)<4*D)
+ let fret=x=>{
+ let l=0,r=22
+ for(let n=0;n<12;n++){let k=(l+r)/2;if(wire(F,D,nut,k)<x)l=k;else r=k}
+ return 22.5-(l+r)/2
+ }
+ // In the normalised neck view the index is the nut-side finger.
+ // Trim the outermost skin pixels to ignore isolated glare and the side of the palm.
+ if(cluster.length<34)return null
+ let edge=cluster[Math.floor(cluster.length*.85)]
+ let index=clamp(fret(edge),1,19)
+ return {F,D,K,Y,S,index,nut,fit,score,...fingerMask(px,flip,F,D,K,Y,S,nut,index)}
+}
+// Compare the picking area in neck-relative coordinates. Motion supports
+// an attack but no motion alone cannot rule out a hammer-on or pull-off.
+function pickingPatch(pixels,flip,g){
+ let patch=[]
+ for(let s=0;s<6;s++)for(let k=0;k<18;k++){
+ let x=g.F-g.D*(5+k*.28),y=g.Y+g.S*(x-300)+g.D*(.35+s*.81)
+ let xx=Math.round(x),yy=Math.round(y)
+ if(xx<2||xx>597||yy<2||yy>447)return null
+ let sum=0
+ for(let r=-2;r<=2;r++)for(let c=-2;c<=2;c++){
+ let i=((yy+r)*600+(flip?599-xx:xx)+c)*4
+ sum+=pixels[i+1]
+ }
+ patch.push(sum/25)
+ }
+ return patch
+}
+function resolveBassConflicts(rows,frames,offset){
+ const pitch=f=>69+12*Math.log2(f/440)-offset
+ for(let i=2;i<rows.length-2;i++){
+ let [m,p,z,f,lo,hi,,geo,mask,motion]=rows[i]
+ if(!m||!mask||m<lo+40||m>hi+45)continue
+ let bass=cell(rows[i],m<=hi+40?5:4,m-(m<=hi+40?40:45))
+ if(bass==null||bass>=32)continue
+ // Require an established treble note both before and after a short dropout.
+ let L=i-1,R=i+1
+ while(L>=0&&i-L<=10&&rows[L][0]<m+17)L--
+ while(R<rows.length&&R-i<=10&&Math.abs(rows[R][0]-rows[L]?.[0])>1)R++
+ if(L<0||R>=rows.length||R-L>12||Math.abs(rows[L][0]-rows[R][0])>1||rows[L][0]<m+17||rows[R][0]<m+17)continue
+ let root=rows[L][0],s=strings.findIndex(o=>root-o>=lo&&root-o<=hi)
+ if(s<0||s>2||cell(rows[i],s,root-strings[s])<35)continue
+ let hz=440*2**((root+offset-69)/12)
+ let local=frames[i][3],peak=local.filter(([q])=>Math.abs(12*Math.log2(q/(2*hz)))<1.6).sort((a,b)=>b[1]-a[1])[0]
+ if(!peak)continue
+ let mag=(a,h)=>Math.max(0,...a.filter(([q])=>Math.abs(q-h)<Math.max(13,h*.012)).map(v=>v[1]))
+ let before=frames.slice(Math.max(0,i-6),i).map(a=>mag(a[3],f))
+ let bassLevel=mag(local,f),attack=bassLevel>Math.max(...before)*1.65&&mag(local,2*f)>bassLevel*.45
+ let related=mag(local,peak[0]*1.5)+mag(local,peak[0]*2)+mag(local,peak[0]/2)
+ if(attack||peak[1]<bassLevel*1.15||related<peak[1]*.11)continue
+ if(motion!=null&&motion>30&&bassLevel>peak[1]*.48)continue
+ rows[i][0]=root;rows[i][3]=peak[0]/2;rows[i][10]=true
+ }
+ return rows
+}
+
+// Extract a self-contained audio track from ordinary non-fragmented QuickTime / MP4 files.
+async function audioTrack(file){
+ const four=(v,p)=>String.fromCharCode(...new Uint8Array(v.buffer,v.byteOffset+p,4))
+ const read64=(v,p)=>v.getUint32(p)*4294967296+v.getUint32(p+4)
+ function atom(v,p,limit){
+ let n=v.getUint32(p),tag=four(v,p+4),h=n===1?16:8
+ n=n===1?read64(v,p+8):n||limit-p
+ if(n<h||n>limit-p)throw Error('Invalid media container')
+ return {tag,p,h,end:p+n,b:p+h}
+ }
+ for(let pos=0;pos+8<=file.size;){
+ let header=new DataView(await file.slice(pos,pos+16).arrayBuffer()),top=atom(header,0,file.size-pos),start=pos
+ pos+=top.end
+ if(top.tag!=='moov')continue
+ if(top.end>32000000)throw Error('Large movie index')
+ let bytes=new Uint8Array(await file.slice(start,pos).arrayBuffer()),v=new DataView(bytes.buffer)
+ function children(box){
+ let list=[]
+ for(let p=box.b;p+8<=box.end;){let a=atom(v,p,box.end);list.push(a);p=a.end}
+ return list
+ }
+ let find=(box,t)=>children(box).find(a=>a.tag===t),u=p=>v.getUint32(p)
+ let tracks=children(top).filter(a=>a.tag==='trak'),audio=tracks.find(t=>four(v,find(find(t,'mdia'),'hdlr').b+8)==='soun')
+ if(!audio)throw Error('No audio track')
+ let tab=find(find(find(audio,'mdia'),'minf'),'stbl'),sizes=find(tab,'stsz'),map=find(tab,'stsc'),offsets=find(tab,'stco')||find(tab,'co64')
+ if(!sizes||!map||!offsets||!u(offsets.b+4))throw Error('Unsupported track layout')
+ let fixed=u(sizes.b+4),count=u(sizes.b+8),chunks=u(offsets.b+4),wide=offsets.tag==='co64'
+ if(count>6000000||chunks>200000)throw Error('Too many audio chunks')
+ for(let t of tracks)if(t!==audio)bytes.set([102,114,101,101],t.p+4)
+ let type=Uint8Array.from([0,0,0,24,102,116,121,112,77,52,65,32,0,0,0,0,77,52,65,32,105,115,111,109])
+ let mdat=Uint8Array.from([0,0,0,0,109,100,97,116]),parts=[],total=0,entry=0,index=0
+ for(let i=0;i<chunks;i++){
+ let p=offsets.b+8+i*(wide?8:4),src=wide?read64(v,p):u(p)
+ while(entry+1<u(map.b+4)&&u(map.b+8+(entry+1)*12)<=i+1)entry++
+ let n=u(map.b+12+entry*12),length=0
+ if(n+index>count)throw Error('Invalid sample table')
+ for(let j=0;j<n;j++,index++)length+=fixed||u(sizes.b+12+4*index)
+ if(src+length>file.size||total+length>500000000)throw Error('Invalid audio size')
+ let dst=type.length+bytes.length+8+total
+ if(wide)v.setUint32(p,0)
+ v.setUint32(p+(wide?4:0),dst)
+ parts.push(file.slice(src,src+length));total+=length
+ }
+ if(!total||count!==index)throw Error('Incomplete audio track')
+ new DataView(mdat.buffer).setUint32(0,total+8)
+ return {blob:new Blob([type,bytes,mdat,...parts],{type:'audio/mp4'}),payload:new Blob(parts)}
+ }
+ throw Error('No movie index')
+}
+async function fingerprint(payload){
+ let b=new Uint8Array(await payload.arrayBuffer()),h=2166136261,g=5381
+ for(let x of b){h=Math.imul(h^x,16777619);g=Math.imul(g,33)^x}
+ return [b.length,h>>>0,g>>>0].join('-')
+}
+const sourceAudio='797566-2315378529-3723846589'
+function originalSamples(){
+ const b=atob(pcm),s=new Float32Array(b.length/2)
+ for(let i=0;i<s.length;i++)s[i]=((b.charCodeAt(2*i)|b.charCodeAt(2*i+1)<<8)<<16>>16)/32768
+ return s
+}
+let dataWasConcert=false,concertMatch=false
+async function readSamples(file,calibrate=false){
+ concertMatch=demo&&second
+ if(demo&&!second)return originalSamples()
+ $('status').textContent='Reading audio track…'
+ let track
+ try{
+ track=await audioTrack(file)
+ if(concertData&&track.payload.size===1728033&&await fingerprint(track.payload)==='1728033-4020736019-4059144315'){
+ concertMatch=true
+ if(calibrate)$('tune').value=0
+ }
+ if(pcm&&track.payload.size===797566&&await fingerprint(track.payload)===sourceAudio){
+ if(calibrate)$('tune').value=40
+ $('status').textContent='Using verified recording audio…'
+ return originalSamples()
+ }
+ }catch(e){if(e.message==='No audio track')throw Error('No audio track found. Choose a recording with sound.')}
+ return decodeTrack(file,track,!demo&&$('band').selectedIndex===0)
+}
+async function decodeTrack(file,track,band=false){
+ $('status').textContent='Decoding audio…'
+ for(let src of track?[track.blob,file]:[file]){
+ if(track&&src===file&&file.size>96000000)break
+ try{
+ let C=window.OfflineAudioContext||window.webkitOfflineAudioContext
+ let ac=new C(1,1,44100)
+ let bytes=await src.arrayBuffer(),buffer=await new Promise((ok,fail)=>ac.decodeAudioData(bytes,ok,fail))
+ let channels=band&&buffer.numberOfChannels===2?2:1,rate=buffer.sampleRate,render=new C(channels,Math.ceil(buffer.length*12000/rate),12000)
+ let player=render.createBufferSource();player.buffer=buffer;player.connect(render.destination);player.start()
+ let mono=await render.startRendering()
+ let left=mono.getChannelData(0)
+ if(channels===2){
+ let right=mono.getChannelData(1)
+ for(let i=0;i<left.length;i++){let l=left[i];left[i]=(l+right[i])/2;right[i]=(l-right[i])/2}
+ left.side=right
+ }
+ return left
+ }catch(e){}
+ }
+ throw Error('Audio decoding failed. The player could not read the soundtrack. Try an MP4 with AAC audio.')
+}
+
+// A lock needs repeated, consistent observations from a single shot.
+// Only the position is propagated. Screen geometry and finger contacts stay local.
+// Reviewed dissolve boundaries for the concert recording, in seconds.
+const concertCuts=[[0, "Obscured"], [5.85, "Long shot"], [13.95, "Cross-fade"], [15, "Close-up"], [21.3, "Cross-fade"], [22.8, "Obscured"], [24.6, "Cross-fade"], [26.1, "Close-up"], [27.6, "Cross-fade"], [28.8, "Long shot"], [31.5, "Cross-fade"], [32.55, "Close-up"], [33.3, "Cross-fade"], [35.1, "Long shot"], [36.15, "Cross-fade"], [38.1, "Close-up"], [40.65, "Cross-fade"], [42.3, "Long shot"], [44.85, "Obscured"], [46.95, "Side angle"], [51.45, "Long shot"], [53.25, "Cross-fade"], [54.75, "Close-up"], [57.6, "Cross-fade"], [59.25, "Long shot"], [60.15, "Cross-fade"], [61.2, "Close-up"], [63.3, "Cross-fade"], [65.7, "Long shot"], [72.6, "Cross-fade"], [73.35, "Obscured"], [74.25, "Cross-fade"], [75.45, "Side angle"], [79.65, "Cross-fade"], [80.85, "Long shot"], [84.45, "Cross-fade"], [85.2, "Obscured"], [88.5, "Cross-fade"], [89.4, "Close-up"], [90.15, "Cross-fade"], [91.5, "Long shot"], [94.65, "Cross-fade"], [95.55, "Close-up"], [97.05, "Cross-fade"], [98.55, "Side angle"], [102.9, "Long shot"], [109.05, "Obscured"]]
+let views=[],audioMode='',shotAt=[]
+function signature(px){
+ let a=[],hist=new Float32Array(64)
+ for(let y=62;y<394;y+=16)for(let x=10;x<600;x+=20){
+ let k=(y*600+x)*4,r=px[k],g=px[k+1],b=px[k+2]
+ hist[(r>>6)*16+(g>>6)*4+(b>>6)]++
+ a.push((r+2*g+b)/4)
+ }
+ return {a,hist}
+}
+function changedScene(x,y){
+ if(!x)return false
+ let distance=0,area=0
+ for(let i=0;i<x.a.length;i++){
+ let diff=Math.abs(x.a[i]-y.a[i]);distance+=diff
+ if(diff>35)area++
+ }
+ let hist=x.hist.reduce((s,n,k)=>s+Math.abs(n-y.hist[k]),0)/2/x.a.length
+ return distance/x.a.length>42||area/x.a.length>.38||hist>.39&&distance/x.a.length>12
+}
+function classify(hands,shots,mode,mixed){
+ let ranges=[]
+ for(let i=0,j;i<shots.length;i=j){
+ j=i+1;while(j<shots.length&&shots[j]===shots[i])j++
+ let h=hands.slice(i,j).filter(x=>x&&x.score>=5&&x.fit>=145&&x.D>=5&&Number.isFinite(x.index))
+ let locks=mode.slice(i,j).filter(x=>x==='seen').length
+ let median=h.map(x=>x.D).sort((x,y)=>x-y)[h.length>>1]
+ let angle=h.filter(x=>Math.abs(x.S)>.48).length
+ let label=mixed.has(i)?'Cross-fade':locks>=2?'Close-up':h.length<Math.max(2,(j-i)*.12)?'Obscured':angle>h.length*.6?'Side angle':median<8?'Long shot':'Partial neck'
+ ranges.push([i?i*.15:0,label])
+ }
+ return ranges
+}
+function indexShots(rows,concert){
+ if(concert)views=concertCuts
+ if(!views.length)views=[[0,rows.some(r=>r[11]==='seen')?'Close-up':'Unclassified']]
+ let k=0
+ shotAt=rows.map((r,i)=>{
+ while(k+1<views.length&&views[k+1][0]<=i*.03+1e-6)k++
+ if(views[k][1]==='Cross-fade'&&r[4]!=null){
+ let lo=i?rows[i-1][4]??r[4]:r[4]
+ r[2]=lo+1.5;r[4]=lo;r[5]=lo+3;r[7]=r[8]=r[9]=r[12]=null;r[11]='fade'
+ }
+ return k
+ })
+ $('shots').innerHTML=views.map(([t,label],i)=>'<option value="'+i+'">'+(i+1)+' · '+stamp(t)+' · '+label+'</option>').join('')
+ $('shots').disabled=views.length<2
+}
+$('shots').onchange=()=>{if(!busy&&views[$('shots').selectedIndex]){v.pause();v.currentTime=views[$('shots').selectedIndex][0]+.002}}
+function shotStatus(d,t){
+ let i=shotAt[Math.floor(t/.03+1e-7)]??0
+ if(!views[i])return
+ 
+ $('refCamera').textContent=(i+1)+' / '+views.length+' · '+views[i][1]
+ let m=d?.[11]
+ $('refConfidence').textContent=m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refAudio').textContent=audioMode
+}
+// Detect gradual transitions by comparing both ends of a sliding window.
+// A dissolve changes many pixels progressively along a common trajectory.
+function fades(scenes,shots){
+ let mixed=new Set()
+ for(let i=0;i+6<scenes.length;i++){
+ let a=scenes[i].a,b=scenes[i+6].a,n=0,energy=0
+ let dots=[0,0,0,0,0],errors=[0,0,0,0,0]
+ for(let k=0;k<a.length;k++){
+ let diff=b[k]-a[k];if(Math.abs(diff)<23)continue
+ n++;energy+=diff*diff
+ for(let l=0;l<5;l++){
+ let q=scenes[i+l+1].a[k]-a[k]
+ dots[l]+=diff*q;errors[l]+=q*q
+ }
+ }
+ if(n<a.length*.17)continue
+ let weights=dots.map(x=>x/energy)
+ let err=errors.reduce((s,x,l)=>s+x/energy-weights[l]**2,0)/5
+ if(err>.105||weights.filter(x=>x>.1&&x<.9).length<3||weights.some((x,l)=>x<(weights[l-1]||0)-.06))continue
+ for(let l=0;l<5;l++)if(weights[l]>.08&&weights[l]<.92)mixed.add(i+1+l)
+ }
+ let ids=[],id=0
+ for(let i=0;i<shots.length;i++){
+ if(i&&(mixed.has(i)!==mixed.has(i-1)||!mixed.has(i)&&shots[i]!==shots[i-1]))id++
+ ids.push(id)
+ }
+ return {ids,mixed}
+}
+// Rank candidate harmonics against the surrounding mix. Keep silence as a path.
+function leadPath(frames,low){
+ let levels=frames.map(x=>x[1]).sort((a,b)=>a-b)
+ let gate=Math.max(1,levels[Math.floor(levels.length*.94)]*.18),history=[],prev=[[0,0]]
+ let floors=new Float64Array(128)
+ const midi=f=>69+12*Math.log2(f/440)
+ for(let i=0;i<frames.length;i++){
+ if(i%24===0){
+ floors.fill(0)
+ let l=Math.max(0,i-65),r=Math.min(frames.length,i+65)
+ for(let k=l;k<r;k++)for(let [f,a] of frames[k][3])floors[Math.round(midi(f))]+=a/(r-l)
+ }
+ let peaks=frames[i][3],opts=[[0,0,0]]
+ for(let [f,a] of peaks){
+ if(f<low||f>1300)continue
+ let m=midi(f),value=a-.42*floors[Math.round(m)]
+ for(let n=2;n<=5;n++){
+ let h=0
+ for(let [g,b] of peaks)if(Math.abs(g-n*f)<Math.max(12,g*.013))h=Math.max(h,b)
+ value+=Math.min(.24*a,h)*2/Math.sqrt(n-1)
+ }
+ let score=value*10/gate*(f<245?.42:f<335?.78:1)
+ if(score>.12)opts.push([m,Math.log(score),f])
+ }
+ opts=[opts[0],...opts.slice(1).sort((a,b)=>b[1]-a[1]).slice(0,6)]
+ let back=[]
+ prev=opts.map(([m,v])=>{
+ let best=-Infinity,at=0
+ prev.forEach(([o,s],k)=>{
+ let c=s-(o===m?0:!m?1.4:!o?2:Math.min(2.6,Math.abs(o-m)*.65))
+ if(c>best){best=c;at=k}
+ })
+ back.push(at);return [m,v+best]
+ })
+ history.push([opts,back])
+ }
+ let z=prev.reduce((best,x,i)=>x[1]>prev[best][1]?i:best,0)
+ for(let i=frames.length-1;i>=0;i--){
+ let [opts,back]=history[i];frames[i][0]=opts[z][2];z=back[z]
+ }
+ followSustain(frames,gate)
+}
+// The strict path alone can start a note. Look in the original mix only
+// while a confirmed pitch has a plausible, continuous successor.
+function followSustain(frames,gate){
+ const delta=(a,b)=>12*Math.log2(a/b)
+ for(let i=5;i<frames.length;){
+ if(frames[i][0]||!frames[i-1][0]){i++;continue}
+ let end=i+1
+ while(end<frames.length&&!frames[end][0])end++
+ let anchor=frames[i-1][0],seed=frames.slice(i-4,i)
+ if(seed.some(f=>!f[0]||Math.abs(delta(f[0],anchor))>.8)){i=end;continue}
+ let last=anchor,slope=0,path=[],quiet=0,basePower=0
+ for(let f of seed){
+ let a=(f[4]?.length?f[4]:f[3]).find(([hz])=>Math.abs(delta(hz,f[0]))<.32)
+ basePower=Math.max(basePower,a?.[1]*10||0)
+ }
+ let floor=Math.max(gate*.105,basePower*.042)
+ for(let j=i;j<end&&j<i+150;j++){
+ let f=frames[j],raw=f[4]?.length?f[4]:f[3],pick=null,best=-Infinity
+ for(let [hz,a] of raw){
+ let step=delta(hz,last),power=a*10
+ if(Math.abs(step)>.92||Math.abs(delta(hz,anchor))>3.2||power<floor*.48)continue
+ let harmonics=raw.some(([g,q])=>q>a*.065&&[2,3,4].some(n=>Math.abs(g-n*hz)<Math.max(10,g*.01)))
+ let score=Math.log(power/floor)-1.3*Math.abs(step-slope)+.28*harmonics
+ if(score>best){pick={hz,power,harmonics};best=score}
+ }
+ if(!pick||pick.power<floor){
+ if(++quiet>=3)break
+ path.push(null);continue
+ }
+ if(quiet&&Math.abs(delta(pick.hz,last))>.52)break
+ if(path.length>=3&&pick.power>basePower*.85&&path.at(-1)&&pick.power>path.at(-1).power*3.6)break
+ quiet=0;slope=.4*slope+.6*delta(pick.hz,last);last=pick.hz;path.push(pick)
+ }
+ while(path.length&&!path.at(-1))path.pop()
+ let valid=path.filter(Boolean)
+ if(valid.length>=3&&valid.length>=path.length*.78){
+ let offsets=valid.map(x=>delta(x.hz,anchor)),span=Math.max(...offsets)-Math.min(...offsets)
+ let ramp=false
+ for(let n=4;n<Math.min(30,offsets.length);n++){
+ let a=offsets.slice(n-4,n+1)
+ if(a[4]-a[0]>.31&&a[4]>.26&&a.slice(1).every((x,z)=>x>=a[z]-.045)&&a.slice(1).filter((x,z)=>x>a[z]+.04).length>=3){ramp=true;break}
+ }
+ let priorPitch=frames.slice(Math.max(0,i-16),i).map(x=>x[0])
+ let swings=0
+ for(let n=1;n+1<priorPitch.length;n++)if(priorPitch[n]>priorPitch[n-1]&&priorPitch[n]>=priorPitch[n+1])swings++
+ let vibrating=swings>=2&&Math.min(...priorPitch)>anchor*.955&&Math.max(...priorPitch)/Math.min(...priorPitch)>1.018
+ let expressive=ramp||vibrating&&span>.25
+ let supported=valid.filter(x=>x.harmonics||x.power>gate*.42).length
+ let limit=expressive&&supported>=3?Math.min(path.length,ramp?105:42):Math.min(path.length,supported>=3?6:2)
+ // A rolling loss of energy or stereo support ends the hold even when
+ // another instrument continues at almost the same frequency.
+ for(let n=5;n<limit;n++){
+ let nearby=path.slice(n-5,n+1)
+ let energy=nearby.map(x=>x?.power||0).sort((a,b)=>a-b)[2]
+ let centered=nearby.filter((x,j)=>x&&frames[i+n-5+j][3].some(([hz,a])=>Math.abs(hz/x.hz-1)<.016&&a*10>x.power*.52)).length
+ if(energy<gate*.385||centered<2&&n>(ramp?18:7)){limit=n-3;break}
+ }
+ if(!ramp&&limit>9){
+ for(let n=9;n<limit;n++){
+ let win=path.slice(n-9,n+1).filter(Boolean).map(x=>x.hz)
+ if(Math.max(...win)/Math.min(...win)<1.011){limit=n-4;break}
+ }
+ }
+ if(limit<3){i=end;continue}
+ let prior=anchor
+ for(let k=0;k<limit;k++){
+ let x=path[k],row=frames[i+k]
+ if(!x){
+ let next=k+1;while(next<limit&&!path[next])next++
+ if(next===limit)break
+ prior+=(path[next].hz-prior)/(next-k+1)
+ }else prior=x.hz
+ row[0]=prior;row.sustain=x?'follow':'bridge'
+ }
+ }
+ i=end
+ }
+}
+function planPositions(hands,shots){
+ const sizes=hands.filter(h=>h?.D&&h.score>=6).map(h=>h.D).sort((a,b)=>a-b)
+ const minimum=Math.max(7.5,(sizes[Math.floor(sizes.length*.85)]||0)*.76)
+ const clear=hands.map(h=>!!(h&&h.mask&&Number.isFinite(h.index)&&h.D>=minimum&&h.fit>=220&&h.score>=6))
+ const stable=hands.map((h,i)=>{
+ if(!clear[i])return null
+ let votes=[]
+ for(let j=Math.max(0,i-2);j<=Math.min(i+2,hands.length-1);j++){
+ if(!clear[j]||shots[i]!==shots[j]||Math.abs(hands[j].D/h.D-1)>.18)continue
+ if(Math.abs(hands[j].index-h.index)<=1.35)votes.push(hands[j].index)
+ }
+ if(votes.length<3)return null
+ votes.sort((a,b)=>a-b)
+ return votes[votes.length>>1]
+ })
+ let track=[],mode=[],first=stable.findIndex(x=>x!=null),last=null
+ if(first<0)return {track:hands.map(()=>null),mode:hands.map(()=>'audio')}
+ for(let i=first;i<hands.length;i++){
+ let x=stable[i]
+ if(x!=null){
+ if(last==null||shots[i]!==shots[i-1]||mode[i-1]!=='seen'||Math.abs(x-last)>.81)last=clamp(Math.round(x),1,19)
+ mode[i]='seen'
+ }else mode[i]='held'
+ track[i]=last
+ }
+ for(let i=first-1;i>=0;i--){track[i]=track[first];mode[i]='early'}
+ return {track,mode}
+}
+
+// Reviewed inlay positions, in video seconds, only for the matching concert audio.
+const concertViews=[[14.55,21.75,10],[25.8,27.9,10],[32.1,33.9,10],[37.5,41.4,10],[54.15,56.85,10],[57,57.6,13],[57.75,58.65,15],[60.75,64.65,15],[89.1,90.45,10],[95.25,96,14],[96,97.5,15]]
+function concertPlan(t){
+ let fret=concertViews[0][2],kind='early'
+ for(let [l,r,f] of concertViews){
+ if(t<l)break
+ fret=f;kind=t<r?'review':'held'
+ }
+ return [fret,kind]
+}
+// Infer the best-fitting five-note pattern from runs, limiting the weight of long sustains.
+let pattern=null
+function fitPattern(rows){
+ let w=Array(12).fill(0),total=0
+ for(let i=0,j;i<rows.length;i=j){
+ let m=rows[i][0];j=i+1
+ while(j<rows.length&&rows[j][0]===m)j++
+ if(!m||j-i<3)continue
+ let a=Math.min(12,j-i);w[m%12]+=a;total+=a
+ }
+ if(total<60)return null
+ let ranked=w.map((_,root)=>{
+ let pcs=[0,3,5,7,10].map(n=>(root+n)%12)
+ return {root,pcs,fit:pcs.reduce((s,k)=>s+w[k],0)/total}
+ }).sort((a,b)=>b.fit-a.fit)
+ let p=ranked[0]
+ return p.fit>=.68&&p.fit-ranked[1].fit>.035&&p.pcs.every(k=>w[k]>=.025*total)?p:null
+}
+// Broad visual estimates from hand location relative to body and headstock.
+// These are low-weight observations, never locks. No geometry crosses cuts.
+const distant=[[47,50.7,11],[52,53.95,10],[65.1,70.45,15],[75.3,79.8,11],[81,84.9,11],[91,94.9,13],[100,102.3,10]]
+function displayPattern(value){
+ pattern=value
+ $('scaleName').textContent=pattern?names[pattern.root]+' minor pentatonic · '+Math.round(pattern.fit*100)+'% fit':'No clear pentatonic fit'
+ $('scaleDots').disabled=!pattern
+}
+function fillGaps(rows,concert){
+ displayPattern(fitPattern(rows))
+ for(let i=0,j;i<rows.length;i=j){
+ j=i+1
+ if(rows[i][11]!=='held')continue
+ while(j<rows.length&&['held','fade'].includes(rows[j][11]))j++
+ if(!concert&&!pattern&&rows[j]?.[4]===rows[i][4]&&!rows.slice(i,j).some(r=>r[12]!=null))continue
+ let start=rows[i-1]?.[4]??rows[i][4],end=rows[j]?.[4],prev=Array.from({length:19},(_,k)=>k+1===start?0:1e6),path=[]
+ let move=(a,b,relax)=>a===b?0:(3+.78*Math.abs(a-b))*relax
+ for(let l=i,next;l<j;l=next){
+ next=l+1
+ while(next<j&&next<l+10&&rows[next][11]===rows[l][11])next++
+ let frame=rows.slice(l,next),time=l*.03
+ if(frame[0][11]==='fade')continue
+ let visual=concert?distant.find(([a,b])=>time>=a&&time<b)?.[2]:frame.find(r=>r[12]!=null)?.[12]
+ let release=concert&&time>71&&time<75.35
+ let rest=frame.every(r=>!r[0]),back=[]
+ let costs=prev.map((_,k)=>{
+ let lo=k+1,best=Infinity
+ prev.forEach((c,h)=>{let cost=c+move(k,h,release?.25:rest?.75:1)
+ if(cost<best){best=cost;back[k]=h}})
+ let loss=.055*Math.min(6,Math.abs(start-lo))
+ if(visual!=null)loss+=.48*Math.max(0,Math.abs(visual-lo)-.85)
+ for(let r of frame){
+ let m=r[0];if(!m)continue
+ let fret=strings.findIndex(o=>m-o>=lo&&m-o<=lo+3)
+ let weight=pattern&&!pattern.pcs.includes(m%12)?.36:1
+ if(fret<0)loss+=weight*.26
+ else loss+=weight*(.035*Math.max(0,fret-2)+.009*Math.abs(m-strings[fret]-lo-1.5))
+ }
+ if(pattern&&!rest){
+ // Prefer windows containing the surrounding scale on the lead strings.
+ let count=0
+ for(let o of strings.slice(0,3))for(let f=lo;f<lo+4;f++)if(pattern.pcs.includes((o+f)%12))count++
+ loss+=.13*(6-count)
+ }
+ return best+loss
+ })
+ path.push({frame,back,visual});prev=costs
+ }
+ if(end!=null)prev=prev.map((v,k)=>v+move(k+1,end,.85))
+ let k=prev.indexOf(Math.min(...prev))
+ for(let {frame,back,visual} of path.reverse()){
+ for(let r of frame){
+ r[4]=k+1;r[5]=k+4;r[2]=k+2.5
+ r[11]=visual!=null?'wide':k+1===start?'held':'inferred'
+ }
+ k=back[k]
+ }
+ }
+}
+function concertAnalysis(offset){
+ return concertData.map(r=>{
+ let d=r.slice()
+ if(d[3])d[0]=Math.round(69+12*Math.log2(d[3]/440)-offset)
+ return d
+ })
+}
+async function analyse(blob,calibrate=false,stem=null){
+ if((demo&&second||dataWasConcert&&concertData)&&$('direction').selectedIndex!==2&&!stem)return concertAnalysis(+$('tune').value/100)
+
+ let hands=[],shots=[],scenes=[],shot=0
+ let dir=$('direction').selectedIndex,can=document.createElement('canvas');can.width=600;can.height=450;let g=can.getContext('2d',{willReadFrequently:true})
+ if(dir!==2&&!(demo&&second))for(let t=.05;t<v.duration-.01;t+=.15){
+ await new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('Video seek timed out')),5000);v.onseeked=()=>{clearTimeout(timer);resolve()};v.currentTime=t;if(!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<.01)v.onseeked()})
+ g.drawImage(v,0,0,600,450)
+ let pixels=g.getImageData(0,0,600,450).data,scene=signature(pixels)
+ let cut=changedScene(scenes.at(-1),scene)
+ scenes.push(scene)
+ let prior=cut?null:hands.at(-1),fit=locate(pixels,dir,prior)
+ if(cut||prior&&fit&&(Math.abs(fit.S-prior.S)>.14||Math.abs(fit.Y-prior.Y)>46))shot++
+ if(fit){
+ fit.patch=pickingPatch(pixels,dir,fit)
+ if(fit.patch&&prior?.patch&&shot===shots.at(-1))fit.motion=Math.round(fit.patch.slice(0,36).reduce((a,b,j)=>a+Math.abs(b-prior.patch[j]),0)/36)
+ }
+ shots.push(shot)
+ hands.push(fit)
+ $('status').textContent='Pass 1 · Shots and frets '+Math.round(t/v.duration*100)+'%'}
+ v.onseeked=null
+
+ let {ids,mixed}=fades(scenes,shots)
+ shots=ids
+ for(let i of mixed)hands[i]=null
+ // Smooth visual observations independently of pitch. Only bridge short gaps.
+ // Reject a temporary pickup lock when wire spacing collapses then recovers.
+ for(let i=1;i<hands.length;i++){
+ let a=hands[i-1],b=hands[i]
+ if(!a||!b||b.D>=.86*a.D)continue
+ for(let j=i+1;j<Math.min(i+9,hands.length);j++){
+ let c=hands[j]
+ if(shots[j]!==shots[i-1])break
+ if(!c||Math.abs(c.D-a.D)>.12*a.D||Math.abs(c.index-a.index)>1.7)continue
+ for(let k=i;k<j;k++)hands[k]={...a,mask:null,F:a.F+(c.F-a.F)*(k-i+1)/(j-i+1),Y:a.Y+(c.Y-a.Y)*(k-i+1)/(j-i+1),index:a.index+(c.index-a.index)*(k-i+1)/(j-i+1)}
+ i=j;break
+ }
+ }
+ const {track,mode}=planPositions(hands,shots)
+ views=classify(hands,shots,mode,mixed)
+ $('status').textContent='Pass 2 · Hand positions'
+
+ if(stem)concertMatch=demo&&second||(!demo&&dataWasConcert)
+ let s=stem||await deadline(readSamples(blob,calibrate),45000,'Timed out reading the soundtrack. Try a shorter video.'),frames=[],low=+$('cut').value
+ let full=!demo&&!stem&&$('band').selectedIndex===0
+ audioMode=full?(s.side?'Band · stereo':'Band · mono'):'Solo'
+ $('status').textContent='Pass 3 · '+audioMode
+ for(let k=0;k<s.length;k+=360){frames.push(spectral(s,k,low,full?s.side:null));if(frames.length%150===0)await new Promise(r=>setTimeout(r,0))}
+ let offset=+$('tune').value/100,threshold=frames.reduce((v,x)=>Math.max(v,x[1]),0)*.045
+ // An attack can briefly emphasise the second harmonic. Require a lower
+ // partial series, a contiguous octave neighbour and a stable hand window.
+ let pitchOf=f=>f?Math.round(69+12*Math.log2(f/440)-offset):0
+ if(concertMatch&&dir!==2){
+ if(!stem)return concertAnalysis(offset)
+ return frames.map(([f,p],i)=>{
+ let [lo,mode]=concertPlan(i*.03)
+ return [p>threshold?pitchOf(f):0,p,lo+1.5,f,lo,lo+3,false,null,null,null,false,mode]
+ })
+ }
+ if(full){
+ leadPath(frames,low);threshold=0
+ for(let n=2;n+2<frames.length;n++){
+ let root=frames[n-2][0],after=frames[n+1][0]
+ if(!root||!after||Math.abs(root/after-1)>.015)continue
+ let pair=frames.slice(n-1,n+1)
+ if(pair.every(x=>x[0]&&x[0]/root<.984&&x[0]/root>.95)){
+ frames[n-1][0]=(2*root+after)/3;frames[n][0]=(root+2*after)/3
+ }
+ }
+ }
+ $('status').textContent='Pass 4 · Matching fingering'
+ let octaveFix=new Map()
+ for(let i=0;i<frames.length;){
+ let high=pitchOf(frames[i][0]),j=i+1
+ while(j<frames.length&&pitchOf(frames[j][0])===high)j++
+ if(high>=52&&j-i<=4){
+ let lowNote=high-12
+ let matches=k=>frames[k]&&frames[k][1]>threshold&&pitchOf(frames[k][0])===lowNote
+ let left=matches(i-1)&&matches(i-2),right=matches(j)&&matches(j+1)
+ let around=left?frames.slice(i-2,i):right?frames.slice(j,j+2):[]
+ let burst=frames.slice(i,j),support=burst.map(([f,p,alts])=>alts.find(([hz])=>pitchOf(hz)===lowNote))
+ let anchor=track[Math.round(((i+j-1)*.015-.05)/.15)]
+ if(around.length&&anchor!=null&&strings.some(o=>lowNote-o>=anchor&&lowNote-o<=anchor+3)
+ &&support.every(x=>x&&x[1]>=1.8)&&Math.max(...burst.map(x=>x[1]))<Math.max(...around.map(x=>x[1]))*1.08){
+ for(let k=i;k<j;k++)octaveFix.set(k,support[k-i][0])
+ }
+ }
+ i=j
+ }
+ let rows=frames.map(([f,p],i)=>{
+ let at=Math.max(0,(i*.03-.05)/.15),k=Math.floor(at),u=at-k
+ k=Math.min(k,Math.max(0,hands.length-1))
+ if(shots[k]!==shots[k+1]||mode[k]!==mode[k+1]||mode[k]!=='seen'){
+ if(u>=.5&&shots[k+1]!=null)k++
+ u=0
+ }
+ let source=mode[k]||'audio',a=track[k],b=track[k+1]??a
+ let A=source==='seen'?hands[k]:null,B=u?hands[k+1]??A:A
+ let geo=A?['F','D','K','Y','S','nut'].map(key=>+((key==='nut'&&(!A.nut||!B.nut))?A.nut:A[key]*(1-u)+B[key]*u).toFixed(3)).concat(dir):null
+ let lo=a==null?null:Math.round(a*(1-u)+b*u)
+ let hi=lo==null?null:lo+3
+ let zone=lo==null?null:lo+1.5
+ let coverage=lo==null||!A?.mask?null:Array.from({length:24},(_,n)=>{
+ let val=h=>h?.mask?.[(lo-h.start)*6+n]
+ let x=val(A),y=val(B)
+ return x==null?null:y==null?x:Math.round(x*(1-u)+y*u)
+ })
+ let evidence=note=>{
+ let values=strings.map((o,s)=>coverage?.[(note-o-lo)*6+s]).filter(q=>q!=null)
+ return values.length?Math.max(...values):null
+ }
+ let raw=pitchOf(f),high=evidence(raw),low=evidence(raw-12)
+ let octave=frames[i][2].find(([hz,strength])=>pitchOf(hz)===raw-12&&strength>=1.4)
+ let exposed=high!=null&&high< -18&&low>=38
+ let corroborated=exposed&&octave&&frames.slice(Math.max(0,i-4),i+5).filter(x=>pitchOf(x[0])===raw-12&&x[1]>threshold).length>=2
+ if(corroborated)f=octave[0]
+ else if(f&&octaveFix.has(i)&&strings.some(o=>pitchOf(f)-12-o>=lo&&pitchOf(f)-12-o<=hi))f=octaveFix.get(i)
+ let m=p>threshold&&f?Math.round(69+12*Math.log2(f/440)-offset):0
+ if(m&&!frames[i].sustain&&source==='seen'&&zone!=null&&!strings.some(o=>m-o>=lo&&m-o<=hi)){
+ let best=0
+ for(let [hz,strength] of frames[i][2]){
+ let candidate=Math.round(69+12*Math.log2(hz/440)-offset)
+ if(!strings.some(o=>candidate-o>=lo&&candidate-o<=hi))continue
+ let distance=Math.min(...strings.map(o=>Math.abs(candidate-o-zone)))
+ let neighbours=frames.slice(Math.max(i-5,0),i+6).filter(x=>x[0]&&Math.abs(12*Math.log2(x[0]/hz))<2.6).length
+ let score=strength+neighbours*.65-distance*.45
+ if(distance<=4&&score>Math.max(1.7,best)){best=score;m=candidate;f=hz}
+ }
+ }
+ return [m,p,zone==null?null:Math.round(zone*10)/10,f,lo,hi,source==='audio',geo,coverage,A?.motion??null,false,source,source==='held'&&hands[k]?.fit>=145&&hands[k].D>=5&&hands[k].score>=5&&Number.isFinite(hands[k].index)&&[k-1,k+1].some(n=>shots[n]===shots[k]&&Math.abs(hands[n]?.index-hands[k].index)<1.5)?hands[k].index:null]})
+ if(full)frames.forEach((f,i)=>{if(f.sustain)rows[i][13]=f.sustain})
+ return resolveBassConflicts(rows,frames,offset)
+}
+
+let curve=[],bends=[]
+let vib=[],slides=[],vibratos=[]
+function expression(ms,p){
+ vib=p.map(()=>0);vibratos=[];slides=[]
+ // Two neighbouring crests with a return to the same pitch floor.
+ const peaks=[]
+ for(let i=1;i<p.length-1;i++)if(p[i]>p[i-1]&&p[i]>=p[i+1])peaks.push(i)
+ for(let a of peaks)for(let b of peaks){
+ if(b-a<4)continue
+ if(b-a>10)break
+ if(Math.abs(p[b]-p[a])>.52)continue
+ const trough=(l,r)=>{let k=l;for(let j=l+1;j<=r;j++)if(p[j]<p[k])k=j;return k}
+ let l=trough(Math.max(0,a-4),a-1),m=trough(a+1,b-1),r=trough(b+1,Math.min(p.length-1,b+4))
+ let lows=[p[l],p[m],p[r]].sort((x,y)=>x-y),root=Math.round(lows[1]+.08)
+ if(root<40||lows[2]-lows[0]>.54||Math.min(p[a],p[b])-lows[2]<.24||Math.max(p[a],p[b])-lows[0]>1.55)continue
+ if(p.slice(l,r+1).some((v,k)=>Math.abs(v-root)>1.48||(k&&Math.abs(v-p[l+k-1])>1.05)))continue
+ let z=data.slice(l,r+1).map(x=>x[2]).filter(x=>x!=null)
+ if(z.length&&Math.max(...z)-Math.min(...z)>2.4)continue
+ for(let j=l;j<=r;j++){vib[j]=root;ms[j]=root}
+ }
+ for(let i=0;i<p.length;i++)if(vib[i]){
+ let j=i,root=vib[i];while(vib[j+1]===root)j++
+ while(i>0&&Math.abs(p[i-1]-root-.32)<.77&&!vib[i-1])vib[--i]=root
+ while(j+1<p.length&&Math.abs(p[j+1]-root-.32)<.77&&!vib[j+1])vib[++j]=root
+ for(let k=i;k<=j;k++){ms[k]=root;curve[k]=Math.max(0,p[k]-root)}
+ vibratos.push([i*.03,(j+1)*.03,root]);i=j
+ }
+}
+function findSlides(ms,p){
+ for(let i=1;i<p.length-4;i++){
+ if((curve[i]&&!vib[i])||!ms[i]||Math.abs(p[i]-Math.round(p[i]))>.43)continue
+ let dir=Math.sign(p[i+1]-p[i]),j=i
+ while(j<i+10&&j+1<p.length&&(p[j+1]-p[j])*dir>.16&&Math.abs(p[j+1]-p[j])<3.6&&(!curve[j+1]||vib[j+1]))j++
+ if(j-i<2||j+1>=p.length||Math.abs(p[j+1]-p[j])>.62)continue
+ let from=Math.round(p[i]),to=ms[j],span=Math.abs(to-from)
+ if(span<2||span>12||Math.abs(p[j]-to)>.48)continue
+ let travel=(data[j][2]-data[i][2])*dir
+ if(vib[i]&&vib[i]!==from)continue
+ if(j-i<3&&(travel<1.2||!data[j][2]||!data[i][2]))continue
+ if(Math.abs(p[i+1]-p[i])>.65*span||Math.abs(p[j]-p[j-1])>.65*span)continue
+ if(!strings.some(o=>Math.min(from,to)>o&&Math.max(from,to)<=o+22))continue
+ for(let k=i;k<j;k++){ms[k]=from;vib[k]=0;curve[k]=0}
+ slides.push({t:i*.03,end:j*.03,from,to,path:p.slice(i,j+1)});i=j
+ }
+}
+function motion(t,e){
+ if(!e||e.fixed)return null
+ return slides.find(s=>s.active&&t>=s.t&&t<s.end&&e.m===s.from)
+}
+// Retain a fretted note through a slow scoop or bend crossing a rounding boundary.
+function slowBends(ms,p){
+ for(let i=6;i<p.length-4;i++){
+ let root=ms[i-1]
+ if(!root||ms[i]!==root+1||vib[i]||curve[i]||Math.abs(p[i]-p[i-1])>.34)continue
+ let a=i-1
+ while(a>0&&i-a<15&&ms[a-1]===root&&!curve[a-1]&&!vib[a-1]&&Math.abs(p[a]-p[a-1])<.4)a--
+ let repeated=i-a<=3&&bends.some(x=>Math.abs(x[1]-a*.03)<.13&&ms[Math.round(x[1]/.03)]===root)
+ if(!repeated&&(i-a<4||p[a]>root+.24))continue
+ let b=i
+ while(b+1<p.length&&b-i<34&&!vib[b+1]&&!curve[b+1]&&Math.abs(p[b+1]-p[b])<(repeated?.84:.55)&&p[b+1]>=root+.14&&p[b+1]<root+2.4)b++
+ if(b-i<3||Math.max(...p.slice(i,b+1))<root+.75)continue
+ if(data[a][2]&&data[b][2]&&Math.abs(data[a][2]-data[b][2])>2)continue
+ for(let k=a;k<=b;k++){ms[k]=root;curve[k]=Math.max(0,p[k]-root)}
+ bends.push([a*.03,b*.03,Math.max(...curve.slice(a,b+1))]);i=b
+ }
+}
+// A continuous rise followed by oscillation can be one sustained bend.
+// Use the unrounded pitch before the vibrato detector changed the note.
+function heldBends(ms,p){
+ for(let i=5;i<p.length-12;i++){
+ let base=Math.round(p[i-1])
+ if(base<41||p[i]-base<.44||p[i-1]-base>=.44)continue
+ let a=i-1
+ while(a>i-5&&p[a]>base+.1)a--
+ if(a<2||Math.abs(p[a]-base)>.28||Math.abs(p[a-1]-base)>.35||Math.abs(p[a-2]-base)>.4)continue
+ let lo=data[a][4],hi=data[a][5]
+ if(lo!=null&&!strings.some(o=>base-o>=lo&&base-o<=hi))continue
+ let j=a+1
+ while(j<p.length&&p[j]>base-.1&&p[j]<base+3.15&&data[j][4]===lo&&Math.abs(p[j]-p[j-1])<.73){
+ if(j>i&&p[j]<base+.3)break
+ j++
+ }
+ let rise=i
+ while(rise<j&&p[rise]<base+1.48&&p[rise]-p[rise-1]>-.19)rise++
+ if(rise>=j-9||rise-a<4||rise-i>25||p[rise]<base+1.48)continue
+ let crests=[]
+ for(let k=rise+1;k<j-1;k++)if(p[k]>=p[k-1]&&p[k]>p[k+1]&&p[k]>base+1.55){
+ let h=crests.at(-1)
+ if(h!=null&&k-h>=4&&k-h<=10&&Math.abs(p[k]-p[h])<.5&&Math.min(p[k],p[h])-Math.min(...p.slice(h,k))>.22){
+ let peak=0
+ for(let n=a;n<j;n++){
+ ms[n]=base;curve[n]=Math.max(0,p[n]-base);peak=Math.max(peak,curve[n]);vib[n]=n>=h?base:0
+ }
+ bends=bends.filter(b=>b[1]<a*.03||b[0]>=j*.03)
+ vibratos=vibratos.filter(b=>b[1]<=a*.03||b[0]>=j*.03)
+ bends.push([a*.03,(j-1)*.03,peak,true])
+ vibratos.push([h*.03,j*.03,base]);i=j-1;break
+ }
+ crests.push(k)
+ }
+ }
+}
+// Use relative movement across strings at one fret only when both
+// masks belong to the same camera shot and the hand position is stable.
+function fingerRise(i,j,m){
+ let a=data[i],b=data[j]
+ if(!a?.[8]||!b?.[8]||a[4]!==b[4]||shotAt[i]!==shotAt[j])return false
+ return strings.some((o,s)=>{
+ let f=m-o
+ if(f<a[4]||f>a[5]||cell(a,s,f)<12)return false
+ let centroid=d=>{
+ let w=0,y=0
+ for(let n=0;n<6;n++){let v=Math.max(0,cell(d,n,f)||0);w+=v;y+=n*v}
+ return w>=40?y/w:null
+ }
+ let x=centroid(a),y=centroid(b)
+ return x!=null&&y!=null&&Math.abs(x-y)>.3&&Math.abs(x-y)<1.6
+ })
+}
+function fineBends(ms,p){
+ for(let i=3;i<p.length-5;i++){
+ let root=ms[i]
+ if(!root||vib[i]||curve[i]||Math.abs(p[i]-root)>.21||ms[i-1]!==root||ms[i-2]!==root||Math.abs(p[i]-p[i-2])>.14)continue
+ let j=i,steps=0
+ while(j<i+15&&j+1<p.length&&p[j+1]>root-.24&&p[j+1]<root+.95&&!vib[j+1]&&!curve[j+1]&&p[j+1]-p[j]>=-.055&&p[j+1]-p[j]<.29&&data[j+1][4]===data[i][4]){
+ if(p[j+1]-p[j]>.035)steps++
+ j++
+ }
+ if(steps<3||j-i<4||p[j]-p[i]<.30||p[j]-root<.29||p[j]-root>.87)continue
+ if(p[j+1]>root+.86||p[j+1]<root+.16||Math.abs(p[j]-p[j+1])>.24||vib[j+1]||curve[j+1])continue
+ let visual=fingerRise(i,j,root)
+ if(!visual&&(p[j]-p[i]<.41||steps<4))continue
+ let end=j
+ while(end+1<p.length&&end-i<45&&!vib[end+1]&&!curve[end+1]&&data[end+1][4]===data[i][4]&&Math.abs(p[end+1]-p[end])<.3&&p[end+1]>=root-.1&&p[end+1]<root+.9){
+ end++;if(p[end]<root+.11)break
+ }
+ if(p[end+1]>root+.89&&p[end+1]<root+1.26)continue
+ let peak=0
+ for(let n=i;n<=end;n++){ms[n]=root;curve[n]=Math.max(0,p[n]-root);peak=Math.max(peak,curve[n])}
+ bends.push([i*.03,end*.03,peak,false,visual?'motion':'fine']);i=end
+ }
+}
+
+function detect(ms){
+ const pitch=data.map(([m,p,z,f])=>m&&f?69+12*Math.log2(f/440)-Number($('tune').value)/100:0)
+ curve=Array(ms.length).fill(0);bends=[];expression(ms,pitch)
+ for(let i=1;i<pitch.length-4;i++){
+ let base=ms[i],start=pitch[i],peak=i
+ if(vib[i]||!base||Math.abs(start-base)>.39||Math.abs(start-pitch[i-1])>.33)continue
+ for(let j=i+1;j<=i+10&&j<pitch.length;j++){
+ let delta=pitch[j]-pitch[j-1]
+ if(delta>1.09||delta<-.26||pitch[j]-base>3.15)break
+ if(pitch[j]>pitch[peak])peak=j
+ }
+ if(peak-i<3||pitch[peak]-start<.82||pitch[peak]-base<.95)continue
+ let end=peak
+ while(end+1<pitch.length&&end-i<56){
+ let j=end+1
+ if(Math.abs(pitch[j]-pitch[end])>1.12||pitch[j]<base-.35||pitch[j]>base+3.15)break
+ end=j
+ if(pitch[j]<base+.28)break
+ }
+ let zs=data.slice(i,peak+1).map(r=>r[2]).filter(x=>x!=null)
+ if(zs.length&&Math.max(...zs)-Math.min(...zs)>1.9)continue
+ if(vib.slice(i,end+1).some(Boolean))continue
+ if(end===peak&&peak-i<5)continue
+ if(end-i<=6&&pitch[peak]-base<1.25&&pitch[end]<base+.5)continue
+ for(let j=i;j<=end;j++){curve[j]=Math.max(0,pitch[j]-base);ms[j]=base}
+ // Measure the full rise after extending the event beyond the onset window.
+ let maximum=0
+ for(let k=i;k<=end;k++)maximum=Math.max(maximum,curve[k])
+ bends.push([i*.03,end*.03,maximum]);i=end
+ }
+ // Preserve the changing pitch of a recovered, sustained lead.
+ for(let i=0;i<data.length;i++){
+ if(!data[i][10]||!ms[i])continue
+ let j=i,root=ms[i]
+ while(j+1<data.length&&data[j+1][10]&&ms[j+1]===root)j++
+ let peak=Math.max(...pitch.slice(i,j+1))-root
+ if(j-i>=3&&peak>.65&&peak<2.5&&!bends.some(b=>b[0]<=j*.03&&b[1]>=i*.03)){
+ for(let k=i;k<=j;k++)curve[k]=Math.max(0,pitch[k]-root)
+ bends.push([i*.03,j*.03,peak])
+ }
+ i=j
+ }
+ slowBends(ms,pitch)
+ // Fast rises can cross the last fret of a locked box between analysis frames.
+ // Only accept a bend when its takeoff is present and the destination is out of reach.
+ if(data.some(r=>r[11]==='review'))for(let i=3;i+3<ms.length;i++){
+ let r=data[i],m=ms[i],root=ms[i-1]
+ if(!m||!root||m-root>2||m<=root||curve[i]||strings.some(o=>m-o>=r[4]&&m-o<=r[5]))continue
+ if(!strings.some(o=>root-o>=r[4]&&root-o<=r[5])||ms[i-2]!==root||ms[i-3]!==root||pitch[i-1]-pitch[i-2]<.1)continue
+ let j=i
+ while(j<ms.length&&j-i<56&&data[j][4]===r[4]&&pitch[j]>root+.35&&pitch[j]<root+2.65&&(!curve[j]||vib[j]))j++
+ if(j-i<4)continue
+ let peak=0
+ for(let k=i-1;k<j;k++){ms[k]=root;curve[k]=Math.max(0,pitch[k]-root);peak=Math.max(peak,curve[k])}
+ bends.push([(i-1)*.03,(j-1)*.03,peak]);i=j-1
+ }
+ heldBends(ms,pitch)
+ fineBends(ms,pitch)
+ // A continuation cannot introduce a new attack or an unrelated note.
+ for(let i=1;i<ms.length;i++)if(data[i][13]){
+ if(!ms[i-1]){ms[i]=0;continue}
+ if(ms[i]!==ms[i-1]){
+ let rise=pitch[i]-ms[i-1]
+ ms[i]=rise>=-.55&&rise<=.86?ms[i-1]:0
+ }
+ }
+ findSlides(ms,pitch)
+}
+function amount(t){
+ let k=t/.03,i=Math.floor(k);return (curve[i]||0)*(1-k+i)+(curve[i+1]||0)*(k-i)
+}
+function group(){
+ let ms=data.map((d,i)=>{let a=data.slice(Math.max(0,i-1),i+2).map(x=>x[0]).sort((a,b)=>a-b);return a[1]??d[0]})
+ for(let i=1;i<ms.length-1;i++)if(ms[i]!=ms[i-1]&&ms[i]!=ms[i+1])ms[i]=ms[i-1]
+ // Interpolate brief pitch dropouts inside a sustained contour.
+ for(let i=3;i<data.length-5;i++){
+ let f=data[i-1][3],z=data[i-1][2]
+ if(!f||!z||Math.abs(data[i-2][0]-data[i-1][0])>1||Math.abs(data[i][0]-data[i-1][0])<5)continue
+ for(let j=i+1;j<=i+3;j++){
+ let g=data[j][3]
+ if(!g||Math.abs(12*Math.log2(g/f))>.7||Math.abs(data[j][2]-z)>1||data.slice(i,j).some(x=>x[1]>data[i-1][1]*1.14))continue
+ for(let k=i;k<j;k++){ms[k]=ms[i-1];data[k]=[ms[k],data[k][1],data[k][2],f+(g-f)*(k-i+1)/(j-i+1),...data[k].slice(4)]}
+ break
+ }
+ }
+ detect(ms);events=[]
+ // Preserve separate attacks when the strict detector reacquires the
+ // same note after a sustained drop in level and a fresh rise.
+ function reattack(j){
+ if(!data[j-1]?.[13]||data[j]?.[13]||!data[j]?.[0]||j<7||!data[j-6][13])return false
+ let valley=Math.min(...data.slice(j-6,j).map(r=>r[1]))
+ return data[j+1]?.[0]&&Math.max(data[j][1],data[j+1][1])>valley*1.5&&Math.max(...data.slice(Math.max(0,j-14),j-6).map(r=>r[1]))>valley*1.55
+ }
+ for(let i=0;i<ms.length;){let j=i+1,m=ms[i];while(ms[j]===m&&(!m||!reattack(j)))j++
+ let zones=data.slice(i,j).map(d=>d[2]).filter(x=>x!=null).sort((a,b)=>a-b)
+ let z=zones[Math.floor(zones.length/2)]??null
+ let start=i
+ // Intersect successive frame ranges for each held note. Split only when necessary.
+ while(start<j){
+ let lo=0,hi=22,k=start
+ for(;k<j;k++){
+ let d=data[k],l=d[6]?0:(d[4]??23),r=d[6]?22:(d[5]??-1)
+ let L=Math.max(lo,l),H=Math.min(hi,r)
+ if(k>start&&strings.some(o=>m-o>=lo&&m-o<=hi)!==strings.some(o=>m-o>=L&&m-o<=H))break
+ if(k>start&&!strings.some(o=>m-o>=lo&&m-o<=hi)&&strings.some(o=>m-o>=l&&m-o<=r))break
+ lo=L;hi=H
+ }
+ let ok=m>=40&&m<=86&&strings.some(o=>m-o>=lo&&m-o<=hi)
+ // Suppress consistently bare positions. Missing or weak observations are inconclusive.
+ if(ok&&lo>0&&k-start>=2){
+ let plausible=strings.some((o,s)=>{
+ let f=m-o
+ if(f<lo||f>hi)return false
+ return data.slice(start,k).some(d=>cell(d,s,f)==null||cell(d,s,f)>-55||Math.max(...d[8])<55)
+ })
+ if(!plausible)ok=false
+ }
+ events.push({t:start*.03,end:k*.03,m:ok?m:0,s:-1,f:-1,z,lo,hi,rejected:!ok&&!!m});start=k
+ }
+ i=j}
+ infer()
+}
+function infer(){
+ let seq=events.filter(e=>e.m)
+ for(let s of slides){
+ s.active=false
+ let k=seq.findIndex(e=>e.t===s.end&&e.m===s.to)
+ if(k>0&&seq[k-1].end===s.end&&seq[k-1].t<=s.t&&seq[k-1].m===s.from&&!seq[k].fixed&&!seq[k-1].fixed)s.active=true
+ }
+ let move=(a,b,e,h)=>{
+ if(slides.some(s=>s.active&&s.end===e.t))return a.s===b.s&&a.f&&b.f?0:50
+ let shift=e.z!=null&&h.z!=null?Math.abs(e.z-h.z):0
+ let dist=Math.abs(a.f-b.f),jump=Math.abs(a.s-b.s)
+ return (.24*dist+.43*jump+.34*Math.max(0,dist-4)+.45*Math.max(0,jump-1))/(1+shift*.35+Math.abs(e.t-h.end)*2)
+ }
+ seq.forEach((e,i)=>{
+ let near=seq.slice(Math.max(0,i-2),i+3).filter(h=>Math.abs(h.t-e.t)<.65&&h.z!=null).map(h=>h.z).sort((a,b)=>a-b)
+ let center=near[Math.floor(near.length/2)]??e.z
+ let zone=e.z==null?center:center*.38+e.z*.62
+ e.c=[]
+ strings.forEach((o,s)=>{
+ let f=e.m-o
+ if(!e.fixed&&(f<e.lo||f>e.hi))return
+ if(f<0||f>22||e.fixed&&(e.s!==s||e.f!==f))return
+ let cost=zone==null?.045*Math.abs(f-7):(.58*Math.abs(f-zone)+.45*Math.max(0,Math.abs(f-zone)-2))*(e.z==null?.4:1)
+ let view=data.slice(Math.round(e.t/.03),Math.round(e.end/.03)).map(d=>cell(d,s,f)).filter(v=>v!=null)
+ if(!e.fixed&&view.length)cost-=view.reduce((a,b)=>a+b,0)/view.length*.024
+ let c={s,f,cost,right:0},h=seq[i-1]
+ c.left=cost
+ if(h) {let best=Infinity;for(let p of h.c){let v=p.left+move(p,c,e,h);if(v<best){best=v;c.prev=p}}c.left+=best}
+ e.c.push(c)
+ })
+ })
+ let chosen
+ for(let i=seq.length-1;i>=0;i--){
+ let e=seq[i],h=seq[i+1]
+ if(h)for(let p of e.c)p.right=Math.min(...h.c.map(c=>c.right+c.cost+move(p,c,h,e)))
+ let score=p=>p.left+p.right
+ e.c.sort((a,b)=>score(a)-score(b))
+ let p=chosen?.prev??e.c[0];chosen=p;e.s=p.s;e.f=p.f
+ let alt=e.c.find(c=>c!==p)
+ e.alt=alt&&score(alt)-score(p)<2.4?'Also possible · string '+(alt.s+1)+' / fret '+alt.f:''
+ }
+ for(let i=0;i<seq.length;i++){
+ let e=seq[i],near=seq.slice(Math.max(0,i-4),i+5).filter(h=>h.f&&Math.abs(h.t-e.t)<.85&&Math.abs(h.f-e.f)<=3)
+ let start=clamp(Math.round((e.z??e.f+1.5)-1.5),1,19),best=Infinity
+ for(let k=Math.max(1,e.f-3);k<=e.f;k++){
+ let loss=.8*Math.abs(k-start)+near.reduce((v,h)=>v+Math.max(0,k-h.f,h.f-k-3),0)
+ if(loss<best){best=loss;e.finger=['Index','Middle','Ring','Little'][e.f-k]}}
+ let anchor=data[Math.round(e.t/.03)]?.[4]
+ if(anchor!=null&&e.f>=anchor&&e.f<=anchor+3)e.finger=['Index','Middle','Ring','Little'][e.f-anchor]
+ if(!e.f)e.finger='Open string'
+ let slide=slides.find(s=>s.active&&s.end===e.t)
+ if(slide){if(seq[i-1].s!==e.s||slide.path.some((v,j)=>{
+ let f=seq[i-1].f+(e.f-seq[i-1].f)*(v-slide.path[0])/(slide.path.at(-1)-slide.path[0])
+ let d=data[Math.round(slide.t/.03)+j]
+ return !d[6]&&(f<d[4]-.45||f>d[5]+.45)
+ }))slide.active=false;else e.finger=seq[i-1].finger}
+ delete e.c
+ }
+ layoutTab();dirty=true
+}
+function studyBytes(src){
+ let bytes=atob(src),out=new Uint8Array(bytes.length)
+ for(let j=0;j<bytes.length;j++)out[j]=bytes.charCodeAt(j)
+ return out
+}
+let second=false
+let blob,opening=null,lastFile=null
+function deadline(p,ms,message){
+ let timer
+ return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})]).finally(()=>clearTimeout(timer))
+}
+function prepareMedia(src,prime){
+ return new Promise((resolve,reject)=>{
+ let done=false,timer,poll
+ const end=err=>{
+ if(done)return
+ done=true;clearTimeout(timer);clearInterval(poll)
+ v.onloadedmetadata=v.ondurationchange=v.onloadeddata=v.oncanplay=v.onerror=null
+ opening=null;v.pause();v.muted=false
+ err?reject(Error(err)):resolve()
+ }
+ const check=()=>{if(v.readyState>=1&&Number.isFinite(v.duration)&&v.duration>0)end()}
+ opening=()=>end('Replaced')
+ poll=setInterval(check,180)
+ timer=setTimeout(()=>end('The player could not read the video duration. Tap Retry or open SOLO in a browser.'),12000)
+ v.onloadedmetadata=v.ondurationchange=v.onloadeddata=v.oncanplay=check
+ v.onerror=()=>end('The player could not open this file. Try an H.264 MP4 with AAC audio.')
+ v.preload='auto';v.playsInline=true;v.src=src;v.load()
+ if(prime&&!done){v.muted=true;v.play()?.catch(()=>{})}
+ check()
+ })
+}
+let generation=0
+function reportError(msg){
+ $('notice').hidden=false;$('problem').textContent=msg;$('status').textContent='Could not finish loading'
+}
+async function load(file,re=false,prime=true,saved=null){
+ if(!file&&!re&&!ready){$('file').click();return}
+ if(activeWorker||separating)return
+ if(busy&&!opening)return
+ if(re&&!blob)return
+ let stem=null
+ if(re)clearOutput()
+ if(!re){$('stem').value='';dataWasConcert=false}
+ const selected=$('stem').files?.[0]
+ if(selected&&re){
+ busy=true;v.pause()
+ try{
+ stem=await deadline(decodeTrack(selected,null),45000,'Stem decoding timed out.')
+ if(Math.abs(stem.length/12000-v.duration)>.35)throw Error('The guitar track must match the full video duration.')
+ }catch(e){$('notice').hidden=false;$('status').textContent='Check guitar stem';$('problem').textContent=e.message;return}
+ finally{busy=false}
+ }
+ let token=++generation;views=[];shotAt=[];audioMode="Solo"
+ if(opening)opening()
+ busy=true;$('notice').hidden=true;$('status').textContent='Opening video…'
+ v.pause();$('clear').click();history=[];events=[];curve=[];bends=[];vib=[];slides=[];vibratos=[];data=[];editing=false;dirty=true;tabEnd=0
+ try{
+ if(!re){
+ studyKey=saved?.key||crypto.randomUUID()
+ clearOutput()
+ lastFile=file;demo=!file
+ blob=file||new Blob([studyBytes(second?concertMovie:embedded)],{type:'video/mp4'})
+ if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob)
+ $('tune').value=demo&&!second?40:0;$('direction').selectedIndex=0;$('cut').value=demo?185:140
+ }
+ await prepareMedia(url,prime)
+ if(generation!==token)return
+ $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
+ $('status').textContent=demo&&!re?'Loading fretboard…':'Locating close-ups…'
+ if(saved){
+ data=saved.data;views=saved.views;audioMode=saved.audioMode
+ $('tune').value=saved.tune;$('direction').selectedIndex=saved.dir;$('cut').value=saved.cut;$('band').selectedIndex=saved.band
+ }else data=demo&&!re&&ready?(second?concertData:ready).map(r=>r.slice()):await analyse(blob,!re,stem)
+ dataWasConcert=data.some(r=>r[11]==='review')
+ indexShots(saved?data.map(d=>d.slice()):data,dataWasConcert)
+ if(!saved)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
+ for(let i=1;i<data.length;i++)if(data[i][11]==='fade'&&data[i-1][4]!=null){
+ for(let k of [2,4,5])data[i][k]=data[i-1][k]
+ }
+ audioMode=saved?saved.audioMode:stem?'Guitar stem':dataWasConcert?'Stereo · prepared':demo&&!re?'Solo · prepared':audioMode
+ $('showmap').disabled=!!data.some(d=>d[11]==='review')
+ $('showmap').parentElement.style.display=$('showmap').disabled?'none':''
+ analysisOffset=Number($('tune').value)/100
+ group()
+ let serial=0
+ events.forEach((e,i)=>{e.id=e.m?'#'+String(++serial).padStart(3,'0'):'M'+String(i+1).padStart(3,'0')})
+ if(saved){
+ for(let fix of saved.fixes) {let e=events.find(e=>e.t===fix.t);if(e)Object.assign(e,fix)}
+ infer()
+ if(saved.stem)present(saved.stem,saved.region)
+ }
+ $('refStudy').textContent=demo?(second?'Study 02':'Study 01'):(blob.name||'Video')
+ v.currentTime=saved?.position||0;v.playbackRate=parseFloat($('speed').value)
+ $('status').textContent=stem?'Guitar stem · original playback':demo?(second?'Study 2 · Lead filter':'Study 1 · Solo'):blob.name
+ if(saved){A=saved.a;B=saved.b;$('range').textContent=A!=null&&B!=null?time(A)+' → '+time(B):'Mark the start and end during playback.'}
+ baseline=null
+ }catch(e){if(generation===token)reportError(e.message||'Could not open video.')}
+ finally{if(generation===token){v.onseeked=null;busy=false;dirty=true;$('file').disabled=false;$('run').disabled=$('second').disabled=$('reset').disabled=false}}
+}
+const overlay=$('overlay'),oc=overlay.getContext('2d')
+function drawOverlay(t){
+ oc.clearRect(0,0,600,450)
+ if(!$('showmap').checked)return
+ if(v.videoWidth&&v.clientWidth){
+ let scale=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight)
+ let w=scale*v.videoWidth,h=scale*v.videoHeight
+ Object.assign(overlay.style,{width:w+'px',height:h+'px',left:(v.clientWidth-w)/2+'px',top:(v.clientHeight-h)/2+'px'})
+ }
+ let d=data[Math.floor(t/.03+1e-7)],geo=d?.[7]
+ if(!geo||d[4]==null)return
+ let [F,D,K,Y,S,nut,flip]=geo
+ let xAt=f=>wire(F,D,nut,22-f)
+ let point=(f,r)=>{
+ let x=xAt(f),y=Y+S*(x-300)+19+r
+ x+=K*r
+ return [flip?600-x:x,y]
+ }
+ let edge=(f,colour,width)=>{
+ let top=point(f,-19),bottom=point(f,4.35*D-19)
+ oc.beginPath();oc.moveTo(...top);oc.lineTo(...bottom);oc.strokeStyle=colour;oc.lineWidth=width;oc.stroke()
+ }
+ paintCells(d,(s,f,colour)=>{
+ let r=(.39+(5-s)*.68)*D-19
+ oc.beginPath()
+ for(let [df,dy] of [[0,-.34],[-1,-.34],[-1,.34],[0,.34]])oc.lineTo(...point(f+df,r+dy*D))
+ oc.closePath();oc.fillStyle=colour;oc.fill()
+ })
+ for(let f=1;f<=22;f++)edge(f,'rgba(70,203,255,.65)',.8)
+ if(nut)edge(0,'#ffbd62',2)
+ for(let f of [3,5,7,9,12,15,17,19,21]){
+ let [x,y]=point(f-.5,-25)
+ oc.fillStyle='#0a1725df';oc.fillRect(x-8,y-7,16,12)
+ oc.fillStyle='white';oc.textAlign='center';oc.font='bold 9px monospace';oc.fillText(f,x,y+2)
+ }
+ for(let f=d[4]-1;f<=d[5];f++)edge(f,f===d[4]-1?'#ffcd65':'#21f3bd',2)
+}
+const tab=$('tablature'),pen=tab.getContext('2d')
+let tabEnd=0,tabHits=[]
+function layoutTab(){
+ let x=0
+ for(let e of events){
+ let label=e.m?String(e.f):'',marks=''
+ if(e.m&&!e.fixed){
+ let bend=bends.filter(b=>b[0]<e.end&&b[1]>e.t).sort((a,b)=>b[2]-a[2])[0]
+ let slide=slides.find(s=>s.active&&s.end===e.end)
+ if(bend){
+ let target=e.f+Math.max(1,Math.round(bend[2]))
+ label+=bend[4]?'b'+(bend[2]/2).toFixed(2)+'t':'b'+target
+ if(amount(bend[1])<.42||amount(e.end-.03)<.35&&e.end>bend[1]+.025)label+='r'+e.f
+ }
+ if(vibratos.some(b=>b[0]<e.end&&b[1]>e.t))marks='~'
+ if(slide)label+=slide.to>slide.from?'/':'\\'
+ }
+ e.tx=x;e.label=label;e.marks=marks;e.span=Math.max(34,label.length*10+14,(e.end-e.t)*154)
+ x+=e.span
+ }
+ x=0
+ for(let j=0;j<events.length;j++){
+ let e=events[j],next=events[j+1]
+ e.nextWidth=Math.max(16,(next?.label.length||0)*5+7);e.tx=x;e.span=Math.max(e.span,(e.label.length+(next?.label.length||0))*5+14)
+ x+=e.span
+ }
+ tabEnd=x
+}
+function drawTab(t,i){
+ const W=tab.clientWidth||900,H=152,ratio=Math.min(3,window.devicePixelRatio||1)
+ if(tab.width!==Math.round(W*ratio)||tab.height!==Math.round(H*ratio)){tab.width=Math.round(W*ratio);tab.height=Math.round(H*ratio)}
+ pen.setTransform(ratio,0,0,ratio,0,0)
+ pen.fillStyle='#11161e';pen.fillRect(0,0,W,H)
+ let active=events[i],cursor=Math.max(93,W*.29),pos=active?active.tx+active.span*clamp((t-active.t)/(active.end-active.t),0,1):tabEnd
+ let offset=cursor-pos
+ pen.textAlign='center';pen.textBaseline='middle';pen.font='bold 14px monospace'
+ for(let j=0;j<6;j++){
+ let y=32+j*21
+ pen.fillStyle='#a5b3be';pen.fillText('eBGDAE'[j],15,y)
+ pen.fillStyle='#536272';pen.fillRect(32,y,W-32,1)
+ }
+ pen.fillStyle='#8898a8';pen.fillRect(31,32,2,106)
+ pen.save();pen.beginPath();pen.rect(34,0,W-34,H);pen.clip()
+ pen.fillStyle='#8df6ce22';pen.fillRect(cursor-5,0,10,H)
+ pen.fillStyle='#8df6ce';pen.fillRect(cursor,0,1.5,H)
+ tabHits=[]
+ for(let e of events){
+ let x=offset+e.tx
+ if(x+e.span<32||x>W+50)continue
+ if(!e.m){if(e.rejected){pen.fillStyle='#ffbf77';pen.fillText('?',x,11)}continue}
+ let y=32+21*e.s,w=e.label.length*9.65+6,on=e===active
+ pen.fillStyle=on?'#8df6ce':'#11161e';pen.fillRect(x-w/2,y-9,w,19)
+ pen.font='bold 16px monospace';pen.fillStyle=on?'#10241e':e.end<t?'#97a5b8':'#f3f0e9'
+ pen.fillText(e.label,x,y+1)
+ if(e.span>55&&e.span>w/2+e.nextWidth+14){
+ pen.fillStyle=on?'#8df6ce':'#889ead'
+ let l=x+w/2+3,r=x+e.span-(e.nextWidth||18)
+ if(e.marks){pen.beginPath();for(let z=l;z<r;z++)pen.lineTo(z,y+2.5*Math.sin((z-l)*.57));pen.strokeStyle='#bb9bff';pen.lineWidth=1.7;pen.stroke()}
+ else pen.fillRect(l,y-1,Math.max(0,r-l),2)
+ }else if(e.marks){pen.fillStyle='#bb9bff';pen.fillText('~',x,10)}
+ tabHits.push({x,y,t:e.t})
+ }
+ pen.restore()
+}
+tab.onclick=e=>{
+ if(busy||!tabHits.length)return
+ let dist=h=>Math.hypot(h.x-e.offsetX,h.y-e.offsetY);let hit=tabHits.reduce((a,b)=>dist(a)<dist(b)?a:b)
+ v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();v.currentTime=hit.t+.001
+}
+
+function draw(e,n,amt=0,t=0){
+ let slide=motion(t,e),vibrating=!e?.fixed&&e?.f&&vib[Math.floor(t/.03)]
+ let dx=0
+ if(slide){
+ let q=(t-slide.t)/.03,k=Math.floor(q),a=slide.path
+ let frac=clamp(((a[k]??a.at(-1))+(q-k)*((a[k+1]??a.at(-1))-(a[k]??a.at(-1)))-a[0])/(a.at(-1)-a[0]),0,1)
+ dx=66*(slide.to-slide.from)*frac
+ }
+ if(!e?.m||e.fixed||!e.f)amt=0
+ let combined=vibrating&&bends.some(b=>b[3]&&t>=b[0]&&t<b[1]+.03)
+ let dy=Math.min(amt*(vibrating&&!combined?6:14),32)
+ $('bend').textContent=slide?'Slide  '+e.f+' → '+n.f+'  ·  '+name(n.m):combined?'↗ Bend + vibrato · '+name(e.m+Math.round(amt)):vibrating?'∿  Vibrato':amt>.08?'↗ Bend  +'+amt.toFixed(2)+' st  ·  '+name(e.m+Math.round(amt)):''
+
+ ctx.clearRect(0,0,1600,300);ctx.fillStyle='#302b29';ctx.fillRect(80,39,1500,235)
+ let d=data[Math.floor(t/.03+1e-7)],lo=d?.[4],hi=d?.[5]
+ if(lo!=null){
+ ctx.fillStyle=['seen','review'].includes(d[11])?'rgba(87,220,201,.19)':'rgba(155,153,237,.24)';ctx.fillRect(50+66*lo,39,(hi-lo+1)*66,235)
+ ctx.fillStyle='rgba(87,220,201,.16)';ctx.fillRect(50+66*lo,39,66,235);ctx.fillStyle='#69cdbc';ctx.fillRect(50+66*lo,274,(hi-lo+1)*66,4)
+ }
+ paintCells(d,(s,f,colour)=>{ctx.fillStyle=colour;ctx.fillRect(52+66*f,38+s*40,60,36)})
+ $('scope').textContent=lo!=null?(d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
+ if(n&&lo!=null&&(n.f<lo||n.f>hi)&&!slide)n=null
+ ctx.textAlign='center';ctx.font='21px system-ui'
+ for(let f=0;f<=22;f++){let x=82+f*66;ctx.fillStyle='#b3bbc5';ctx.fillText(f,x,26);ctx.fillStyle=f?'#807773':'#eee1c7';ctx.fillRect(x+31,39,f?3:7,235)
+ if([3,5,7,9,12,15,17,19,21].includes(f))for(let y of f===12?[96,216]:[156]){ctx.beginPath();ctx.arc(x,y,7,0,7);ctx.fillStyle='#746b61';ctx.fill()}}
+ strings.forEach((m,i)=>{ctx.fillStyle='#c9c7bf';ctx.fillText(names[m%12],26,64+i*40);let y=56+i*40,x=82+(e?.f||0)*66
+ if(amt&&i===e.s){
+ ctx.strokeStyle='#8df6ce';ctx.lineWidth=3+i*.65;ctx.beginPath();ctx.moveTo(56,y);ctx.lineTo(x,y+dy);ctx.lineTo(1580,y);ctx.stroke()
+ }else ctx.fillRect(56,y,1524,1.5+i*.73)})
+ if(pattern&&lo!=null&&$('scaleDots').checked)strings.forEach((o,s)=>{
+ for(let f=lo;f<=hi;f++)if(pattern.pcs.includes((o+f)%12)){
+ ctx.beginPath();ctx.arc(82+66*f,56+s*40,6,0,7);ctx.fillStyle='#cbb7ff';ctx.fill()
+ }
+ })
+ for(let p of [n,e])if(p&&p.s>=0){let x=82+p.f*66+(p===e?dx:0),y=56+p.s*40+(p===e?dy:0);ctx.beginPath();ctx.arc(x,y,p===e?21:16,0,7);ctx.strokeStyle='#ffbf77';ctx.lineWidth=3;if(p===e){ctx.fillStyle='#8df6ce';ctx.fill();ctx.fillStyle='#10241e';ctx.font='bold 22px system-ui';ctx.fillText(slide?(dx>0?'→':'←'):p.f,x,y+8)}else ctx.stroke()}
+ $('note').textContent=e?.m?name(e.m):'—';$('pos').textContent=e?.m?'String '+(e.s+1)+' · Fret '+e.f:e?.rejected?'Unconfirmed':''
+ $('info').textContent=e?.fixed?'Manual correction':d?.[11]==='fade'?'Holding through transition':d?.[11]==='wide'?'Wide view + phrase estimate':d?.[11]==='inferred'?'Estimated from phrase':d?.[11]==='review'?'From reviewed close-up':d?.[10]?'Lead harmonic tracked':e?.rejected?'No supported position':d?.[11]==='early'?'Using first close-up':d?.[11]==='held'?'Using last tracked position':lo!=null?(cell(d,e?.s,e?.f)>=28?'Finger coverage detected':cell(d,e?.s,e?.f)<-18?'Looks exposed · check note':'Finger coverage unclear'):'Audio estimate'
+ $('up').textContent=n?'Next  ○  '+name(n.m)+' · '+(n.s+1)+' / '+n.f:''
+ $('guess').textContent=e?.m?(e.f?((!e.fixed&&lo!=null&&!slide?['Index','Middle','Ring','Little'][e.f-lo]:null)||e.finger)+' finger suggested':'Open string'):''
+ $('alternative').textContent=e?.alt||''
+ $('edit').classList.toggle('on',editing);$('hint').textContent=editing?'Select the correct string and fret on the diagram.':'Space to play or pause · Arrow keys step through notes · Drag the playhead to scrub'
+}
+function stamp(t){
+ let ms=Math.round(t*1000),pad=n=>String(n).padStart(2,'0')
+ return pad(Math.floor(ms/60000))+':'+pad(Math.floor(ms/1000)%60)+'.'+String(ms%1000).padStart(3,'0')
+}
+$('debug').onclick=()=>{
+ let open=$('diagnosis').hidden
+ $('diagnosis').hidden=!open
+ $('debug').setAttribute('aria-expanded',String(open))
+ $('debug').classList.toggle('on',open)
+ dirty=true
+}
+function reference(e,t){
+ $('refId').textContent=e?.m?e.id:'#—'
+ if($('diagnosis').hidden)return
+ let d=data[Math.floor(t/.03+1e-7)]
+ $('refStart').textContent=e?.m?stamp(e.t):'—'
+ $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
+ $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
+ shotStatus(d,t)
+ $('refHand').textContent=$('scope').textContent
+ $('refScale').textContent=pattern&&e?.m?names[pattern.root]+' minor pent. · '+(pattern.pcs.includes(e.m%12)?'Yes':'No'):'—'
+ let agree=0,total=0
+ if(e?.m){
+ for(let k=Math.round(e.t/.03);k<Math.round(e.end/.03);k++){
+ let r=data[k];total++
+ if(!r?.[0]||!r[3])continue
+ let pitch=69+12*Math.log2(r[3]/440)-analysisOffset
+ if(Math.abs(pitch-e.m-(e.fixed?0:curve[k]||0))<=.75)agree++
+ }
+ }
+ $('refSupport').textContent=total?Math.round(100*agree/total)+'% · '+agree+'/'+total:'—'
+}
+let analysisOffset=0
+let lastRange='',lastBend=0,lastTech=null;function tick(){
+ let t=v.currentTime,d=v.duration||1;if(!v.paused&&B!=null&&t>=B)v.currentTime=A
+ if(!busy){if(views.length&&document.activeElement!==$('shots')&&$('shots').selectedIndex!==shotAt[Math.floor(t/.03)])$('shots').selectedIndex=shotAt[Math.floor(t/.03)]??views.length-1;$('refTime').textContent=stamp(t);let i=events.findIndex(e=>e.end>t);let amt=amount(t);let tech=motion(t,events[i])||vib[Math.floor(t/.03)];let range=data[Math.floor(t/.03+1e-7)]?.slice(4,6).join('-')+'|'+Math.floor(t/.03);if(range!==lastRange||i!==idx||dirty||amt!==lastBend||tech!==lastTech||tech?.active){lastRange=range;lastTech=tech;idx=i;dirty=false;lastBend=amt;draw(events[i],events.slice(i+1).find(x=>x.m),amt,t);reference(events[i],t)}
+ drawOverlay(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
+ w.clearRect(0,0,1600,86);if(A!=null){w.fillStyle='#554733';w.fillRect(A/d*1600,0,((B??d)-A)/d*1600,86)}
+ for(let i=0;i<400;i++){let h=Math.min(80,Math.sqrt(data[Math.floor(i*data.length/400)]?.[1]||0)*2);w.fillStyle=i/400<t?'#8df6ce':'#596371';w.fillRect(i*4,43-h/2,3,h)}
+ w.fillStyle='#ffbf77';for(let [l,r] of bends)w.fillRect(l/d*1600,81,Math.max(4,(r-l)/d*1600),5)
+ w.fillStyle='#bb9bff';for(let [l,r] of vibratos)w.fillRect(l/d*1600,81,Math.max(4,(r-l)/d*1600),5)
+ w.fillStyle='#67cbff';for(let s of slides)if(s.active)w.fillRect(s.t/d*1600,81,Math.max(5,(s.end-s.t)/d*1600),5)
+ let x=t/d*1596;w.fillStyle='white';w.fillRect(x,0,4,86);w.beginPath();w.arc(clamp(x+2,10,1590),11,10,0,7);w.fill()}
+ requestAnimationFrame(tick)}
+$('play').onclick=()=>{if(busy)return;if(!blob){$('file').click();return}editing=false;dirty=true;if(v.paused){if(B!=null&&(v.currentTime<A||v.currentTime>=B))v.currentTime=A;v.play()?.catch(()=>reportError('Playback was blocked. Try opening the file in a browser.'))}else v.pause()}
+v.onclick=()=>$('play').click();v.onplay=()=>$('play').textContent='Ⅱ Pause';v.onpause=()=>$('play').textContent='▶ Play'
+$('speed').onchange=()=>v.playbackRate=parseFloat($('speed').value)
+let drag=null,resume=false
+function scrub(e){
+ if(e.pointerId!==drag)return
+ let r=wave.getBoundingClientRect()
+ v.currentTime=clamp((e.clientX-r.left)/r.width,0,1)*v.duration
+}
+wave.onpointerdown=e=>{
+ if(busy||drag!==null||!Number.isFinite(v.duration)||e.button!==0)return
+ e.preventDefault();drag=e.pointerId;wave.setPointerCapture(drag);resume=!v.paused;v.pause();scrub(e)
+}
+wave.onpointermove=scrub
+wave.onpointerup=wave.onpointercancel=wave.onlostpointercapture=e=>{
+ if(e.pointerId!==drag)return
+ if(e.type==='pointerup')scrub(e)
+ drag=null
+ if(B!=null&&(v.currentTime<A||v.currentTime>=B))$('clear').click()
+ if(resume&&!v.ended)v.play()
+}
+function step(k){if(busy)return;v.pause();let j=idx+k;while(events[j]&&!events[j].m)j+=k;if(events[j])v.currentTime=events[j].t+.002}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1)
+document.onkeydown=e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.code==='Space'){e.preventDefault();$('play').click()}if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)}
+$('a').onclick=()=>{A=v.currentTime;B=null;$('range').textContent='A  '+time(A)+' · Set B to loop'}
+$('b').onclick=()=>{A??=0;if(v.currentTime>A+.05){B=v.currentTime;$('range').textContent=time(A)+' → '+time(B)+' · Looping';v.currentTime=A}}
+$('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end during playback.'}
+$('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
+board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
+$('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version\n'+events.filter(e=>e.m).map(e=>[e.t.toFixed(3),e.end.toFixed(3),name(e.m),e.s+1,e.f,e.finger,!!e.fixed,e.id,24].join(',')).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
+$('clearStem').onclick=()=>{$('stem').value=''}
+$('scaleDots').onchange=()=>dirty=true
+$('run').onclick=()=>load(null,true);$('reset').onclick=()=>{second=false;load()}
+$('second').onclick=()=>{second=true;load()}
+$('retry').onclick=()=>load(lastFile)
+let activeWorker,separating=false,studyKey,outputUrl,isolated,region,baseline,workerCancel
+const message=t=>{$('message').hidden=!t;$('message').textContent=t}
+const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.message||String(e))}}
+for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
+ $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
+}
+const db=new Promise((yes,no)=>{
+ const r=indexedDB.open('solo-private-v1',1)
+ r.onupgradeneeded=()=>{for(let k of ['studies','index','pack'])r.result.createObjectStore(k)}
+ r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)
+})
+async function transaction(stores,write,work){
+ const d=await db
+ return new Promise((yes,no)=>{
+ const t=d.transaction(stores,write?'readwrite':'readonly'),req=work(name=>t.objectStore(name))
+ t.oncomplete=()=>yes(req?.result);t.onabort=t.onerror=()=>no(t.error||Error('Local storage unavailable'))
+ })
+}
+const get=(name,key)=>transaction([name],false,s=>s(name).get(key))
+async function restorePack(file){
+ if(!file)return
+ const bytes=await file.arrayBuffer()
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')
+ if(hash!=='bf4656c3c89de2686e9f86ffd8ea221a6ef0e02eeb41d296d5ab49eacd8caa33')throw Error('Choose the original SOLO.html v23 file.')
+ const text=new TextDecoder().decode(bytes)
+ function extract(name){
+ let row=text.split('const '+name+"='")[1].split('\n')[0],end=row.indexOf("'")
+ return [row.slice(0,end),JSON.parse(row.slice(row.indexOf('=',end)+1))]
+ }
+ ;[embedded,ready]=extract('embedded');[concertMovie,concertData]=extract('concertMovie')
+ pcm=text.split("const b=atob('")[1].split("'")[0]
+ $('reset').hidden=$('second').hidden=false
+}
+$('pack').onchange=guard(async e=>{
+ let file=e.target.files[0];if(!file)return
+ e.target.value='';await restorePack(file)
+ await transaction(['pack'],true,s=>s('pack').put(file,'studies'))
+ message('Study 1 and Study 2 are ready.')
+})
+async function saveStudy(){
+ if(!blob||!data.length||busy||separating)throw Error('Load a study and finish analysis first.')
+ let name=demo?'Study '+(second?'2':'1'):blob.name||'Video'
+ const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
+ const meta={name,key:studyKey,updated:Date.now()}
+ const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,data,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
+ await transaction(['studies','index'],true,s=>{s('studies').put(state,studyKey);s('index').put(meta,studyKey)})
+ navigator.storage?.persist?.().catch(()=>{})
+ await listStudies();message('Saved on this device · '+name)
+}
+$('store').onclick=guard(saveStudy)
+async function listStudies(){
+ let all=await transaction(['index'],false,s=>s('index').getAll())
+ $('recent').replaceChildren()
+ for(let item of all.sort((a,b)=>b.updated-a.updated)){
+  let row=document.createElement('div'),open=document.createElement('button'),del=document.createElement('button')
+  row.className='row';open.textContent=item.name+' · '+new Date(item.updated).toLocaleString();del.textContent='Remove'
+  open.onclick=guard(async()=>{
+   if(busy||separating)return
+   const state=await get('studies',item.key);if(!state)return
+   await load(state.file,false,false,state)
+   baseline=state.baseline;$('revert').disabled=!baseline
+   message('');$('library').click()
+  })
+  del.onclick=guard(async()=>{
+   if(!confirm('Remove the saved copy of '+item.name+' from this device?'))return
+   await transaction(['index','studies'],true,s=>{s('index').delete(item.key);s('studies').delete(item.key)})
+   await listStudies()
+  })
+  row.append(open,del);$('recent').append(row)
+ }
+}
+function clearOutput(){
+ $('listen').pause();$('listen').removeAttribute('src')
+ if(outputUrl)URL.revokeObjectURL(outputUrl)
+ isolated=null;region=null;baseline=null;$('output').hidden=true;$('revert').disabled=true
+ $('job').textContent='Set A and B for a phrase or leave both clear for the whole video. First use downloads 285 MB. Audio stays on this device.'
+}
+function present(wav,range){
+ if(outputUrl)URL.revokeObjectURL(outputUrl)
+ isolated=wav;region=range;outputUrl=URL.createObjectURL(wav)
+ $('wav').href=$('listen').src=outputUrl;$('output').hidden=false
+ $('job').textContent='Guitar ready · '+stamp(range[0])+' – '+stamp(range[1])+' · Video playback keeps the original mix.'
+}
+function waveFile(l,r,start,end){
+ const length=end-start,buf=new ArrayBuffer(44+length*4),d=new DataView(buf)
+ function word(i,t){for(let c of t)d.setUint8(i++,c.charCodeAt(0))}
+ const put=(i,n)=>d.setUint32(i,n,true)
+ word(0,'RIFF');put(4,buf.byteLength-8);word(8,'WAVEfmt ');put(16,16);put(20,131073);put(24,44100);put(28,176400);put(32,1048580);word(36,'data');put(40,length*4)
+ for(let i=0;i<length;i++){
+  d.setInt16(44+4*i,Math.round(clamp(l[start+i],-1,1)*32767),true)
+  d.setInt16(46+4*i,Math.round(clamp(r[start+i],-1,1)*32767),true)
+ }
+ return new Blob([buf],{type:'audio/wav'})
+}
+$('stopJob').onclick=()=>workerCancel?.()
+$('forget').onclick=guard(async()=>{if(!separating){await caches.delete('solo-model-0c850a0');$('weights').value='';message('Model cache cleared.')}})
+$('isolate').onclick=guard(async()=>{
+ if(busy||separating)return
+ if(!data.length)throw Error('Open a video or study first.')
+ if((A==null)!==(B==null))throw Error('Set both A and B or clear the loop.')
+ const start=A??0,stop=B??v.duration
+ if(stop-start<.1)throw Error('Choose a longer phrase.')
+ v.pause();$('listen').pause();separating=true
+ let cancelled=false
+ workerCancel=()=>{cancelled=true}
+ $('isolate').disabled=true;$('stopJob').hidden=false;message('')
+ const progress=t=>$('job').textContent=t
+ const before=performance.now()
+ try{
+  progress('Reading stereo audio…')
+  let audio=await audioTrack(blob).then(t=>t.blob).catch(()=>blob)
+  const ac=new OfflineAudioContext(2,1,44100)
+  let buffer=await ac.decodeAudioData(await audio.arrayBuffer())
+  if(cancelled)throw Error('Cancelled')
+  const lo=Math.max(0,Math.round((start-1.5)*44100)),hi=Math.min(buffer.length,Math.ceil((stop+1.5)*44100))
+  if(hi<=lo)throw Error('No sound at this position.')
+  const left=buffer.getChannelData(0).slice(lo,hi),right=buffer.getChannelData(buffer.numberOfChannels>1?1:0).slice(lo,hi)
+  buffer=null
+  progress('Opening guitar model…')
+  const {L,R}=await new Promise((yes,no)=>{
+   const w=activeWorker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
+   workerCancel=()=>no(Error('Cancelled'))
+   w.onerror=e=>no(Error(e.message||'Worker failed. Try CPU with a shorter loop.'))
+   w.onmessage=({data:d})=>d.status?progress(d.status):d.error?no(Error(d.error)):yes(d)
+   w.postMessage({left,right,file:$('weights').files[0],backend:$('processor').value},[left.buffer,right.buffer])
+  })
+  let first=Math.round(start*44100)-lo,last=Math.min(L.length,Math.round(stop*44100)-lo)
+  if(last<=first)throw Error('Audio is shorter than this selection.')
+  present(waveFile(L,R,first,last),[start,stop])
+  $('job').textContent+=' '+((performance.now()-before)/1000).toFixed(1)+' s elapsed.'
+ }catch(e){progress('Separation stopped. Original analysis retained.');throw e}
+ finally{activeWorker?.terminate();activeWorker=null;workerCancel=null;separating=false;$('stopJob').hidden=true;$('isolate').disabled=false}
+})
+function refreshRows(){
+ let fixes=events.filter(e=>e.fixed)
+ group();let serial=0
+ events.forEach((e,i)=>{e.id=e.m?'#'+String(++serial).padStart(3,'0'):'M'+String(i+1).padStart(3,'0')})
+ for(let f of fixes){
+  let e=events.find(x=>x.t===f.t&&x.end===f.end)
+  if(e)Object.assign(e,{fixed:true,s:f.s,f:f.f,m:f.m})
+ }
+ infer();history=[];dirty=true
+}
+$('apply').onclick=guard(async()=>{
+ if(!isolated||busy||separating)return
+ const [a,b]=region
+ if(events.some(e=>e.fixed&&e.t<b&&e.end>a))throw Error('This section contains corrections. Save a copy and choose an unedited region.')
+ v.pause();separating=true
+ try{
+ const s=await decodeTrack(isolated,null),frames=[]
+ for(let k=0;k<s.length;k+=360)frames.push(spectral(s,k,+$('cut').value))
+ const gate=frames.reduce((n,x)=>Math.max(n,x[1]),0)*.045
+ baseline??={data:data.map(r=>r.slice()),audioMode}
+ const l=Math.ceil(a/.03)
+ for(let i=l;i<data.length&&i*.03<b;i++){
+  let [f,level]=frames[Math.round((i*.03-a)/.03)]||[0,0]
+  let d=data[i],m=level>gate&&f?Math.round(69+12*Math.log2(f/440)-analysisOffset):0
+  d[0]=m;d[3]=m?f:0;d[13]='stem'
+ }
+ audioMode='Guitar · '+stamp(a);refreshRows();$('revert').disabled=false;message('Tab updated for the selected audio. Restore mix analysis to compare.')
+ }finally{separating=false}
+})
+$('revert').onclick=()=>{if(baseline&&!separating&&!busy){data=baseline.data;audioMode=baseline.audioMode;baseline=null;refreshRows();$('revert').disabled=true;message('Original transcription restored.')}}
+const registration='serviceWorker' in navigator?navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>null):Promise.resolve(null)
+$('update').onclick=guard(async()=>{
+ if(busy||separating)return
+ const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
+ const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
+ if(live.version==='24.0')return message('SOLO 24.0 is current.')
+ if(blob&&data.length)await saveStudy()
+ await reg.update()
+ const sw=reg.installing||reg.waiting
+ if(!sw)return message('Update not ready. Try again later.')
+ navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload(),{once:true})
+ sw.postMessage('activate')
+ message('Updating SOLO…')
+})
+$('boot').hidden=true
+$('status').textContent='Open a video or import studies';$('run').disabled=true
+get('pack','studies').then(restorePack).catch(e=>message(e.message))
+listStudies().catch(()=>message('Local storage is unavailable.'))
+tick()
