@@ -314,7 +314,24 @@ async function audioTrack(file){
  }
  if(!total||count!==index)throw Error('Incomplete audio track')
  new DataView(mdat.buffer).setUint32(0,total+8)
- return {blob:new Blob([type,bytes,mdat,...parts],{type:'audio/mp4'}),payload:new Blob(parts)}
+ const payload=new Blob(parts)
+ const track={blob:new Blob([type,bytes,mdat,...parts],{type:'audio/mp4'}),payload,trim:0}
+ try{
+  const config=normalizeAAC(bytes,find(tab,'stsd'),children)
+  if(config){
+   track.blob=new Blob([type,bytes,mdat,...parts],{type:'audio/mp4'})
+   track.adts=async()=>adtsSource(new Uint8Array(await payload.arrayBuffer()),config,i=>fixed||u(sizes.b+12+4*i),count)
+   const edits=find(audio,'edts'),elst=edits&&find(edits,'elst'),mdhd=find(find(audio,'mdia'),'mdhd')
+   if(elst&&mdhd&&!bytes[elst.b]&&u(elst.b+4)){
+    const scale=u(mdhd.b+(bytes[mdhd.b]?20:12))
+    const movie=find(top,'mvhd'),movieScale=u(movie.b+(bytes[movie.b]?20:12))
+    const empty=v.getInt32(elst.b+12)===-1&&u(elst.b+4)>1
+    const trim=empty?v.getInt32(elst.b+24)/scale-u(elst.b+8)/movieScale:v.getInt32(elst.b+12)/scale
+    if(trim>0&&trim<1)track.trim=trim
+   }
+  }
+ }catch{} // Keep the extracted track for other codecs.
+ return track
  }
  throw Error('No movie index')
 }
@@ -349,29 +366,120 @@ async function readSamples(file,calibrate=false){
  }catch(e){if(e.message==='No audio track')throw Error('No audio track found. Choose a recording with sound.')}
  return decodeTrack(file,track,!demo&&$('band').selectedIndex===0)
 }
-async function decodeTrack(file,track,band=false){
- $('status').textContent='Decoding audio…'
- for(let src of track?[track.blob,file]:[file]){
- if(track&&src===file&&file.size>96000000)break
- try{
- let C=window.OfflineAudioContext||window.webkitOfflineAudioContext
- let ac=new C(1,1,44100)
- let bytes=await src.arrayBuffer(),buffer=await new Promise((ok,fail)=>ac.decodeAudioData(bytes,ok,fail))
- let channels=band&&buffer.numberOfChannels===2?2:1,rate=buffer.sampleRate,render=new C(channels,Math.ceil(buffer.length*12000/rate),12000)
- let player=render.createBufferSource();player.buffer=buffer;player.connect(render.destination);player.start()
- let mono=await render.startRendering()
- let left=mono.getChannelData(0)
- if(channels===2){
- let right=mono.getChannelData(1)
- for(let i=0;i<left.length;i++){let l=left[i];left[i]=(l+right[i])/2;right[i]=(l-right[i])/2}
- left.side=right
+// QuickTime v1 stores AAC configuration under wave/esds. Rebuild the
+// sample description as ISO mp4a v0 without shifting other table offsets.
+function normalizeAAC(bytes,stsd,children){
+ if(!stsd)return null
+ const v=new DataView(bytes.buffer),p=stsd.b+8
+ if(v.getUint32(stsd.b+4)!==1||p+36>stsd.end||v.getUint32(p+4)!==0x6d703461)return null
+ const version=v.getUint16(p+16)
+ if(version>1)return null
+ const boxes=children({b:p+(version?52:36),end:p+v.getUint32(p)})
+ const wave=boxes.find(x=>x.tag==='wave')
+ const esds=(wave?children(wave):boxes).find(x=>x.tag==='esds')
+ if(!esds||esds.end>stsd.end)return null
+ let config
+ for(let i=esds.b+4;i+3<esds.end;i++){
+  if(bytes[i]!==5)continue
+  let j=i+1,n=0
+  while(j<esds.end&&j<=i+4){let b=bytes[j++];n=n*128+(b&127);if(!(b&128))break}
+  if(n<2||j+n>esds.end)continue
+  let word=v.getUint16(j),profile=word>>11,rateIndex=(word>>7)&15,channels=(word>>3)&15
+  if(profile===2&&rateIndex<13&&[1,2].includes(channels)){
+   config={rateIndex,channels};break
+  }
  }
- return left
- }catch(e){}
+ if(!config)return null
+ if(version||wave){
+  const descriptor=bytes.slice(esds.p,esds.end),end=p+36+descriptor.length
+  if(stsd.end-end>=8){
+   v.setUint32(p,end-p);v.setUint16(p+16,0);v.setUint32(p+28,0)
+   bytes.set(descriptor,p+36);bytes.fill(0,end,stsd.end)
+   v.setUint32(stsd.p,end-stsd.p);v.setUint32(end,stsd.end-end);v.setUint32(end+4,0x66726565)
+  }
  }
- throw Error('Audio decoding failed. The player could not read the soundtrack. Try an MP4 with AAC audio.')
+ return config
 }
 
+// Provide a second AAC container for decoders that reject the movie index.
+function adtsSource(payload,config,sizes,count){
+ const {rateIndex:r,channels:c}=config
+ if(count>50000)throw Error('AAC track too long for fallback')
+ const out=new Uint8Array(payload.length+7*count)
+ let pos=0
+ for(let i=0;i<count;i++){
+  const len=sizes(i)+7,at=pos+i*7
+  if(len>8191||len<8||pos+len-7>payload.length)throw Error('Invalid AAC frame')
+  out.set([255,241,64|(r<<2),(c<<6)|(len>>11),(len>>3)&255,((len&7)<<5)|31,252],at)
+  out.set(payload.subarray(pos,pos+len-7),at+7);pos+=len-7
+ }
+ return out.buffer
+}
+
+async function decodeSound(file,track){
+ const errors=[]
+ const sources=[]
+ if(track)sources.push(['M4A',()=>track.blob.arrayBuffer()])
+ if(track?.adts)sources.push(['AAC',track.adts])
+ if(!track||file.size<=96000000)sources.push(['File',()=>file.arrayBuffer()])
+ for(const [label,read] of sources){
+  try{
+   const bytes=await read()
+   const C=window.OfflineAudioContext||window.webkitOfflineAudioContext
+   const ctx=new C(2,1,44100)
+   const buffer=await deadline(new Promise((ok,fail)=>{
+    const promise=ctx.decodeAudioData(bytes,ok,fail)
+    promise?.then(ok,fail)
+   }),12000,'Decoder timeout')
+   if(!buffer?.length)throw Error('Empty soundtrack')
+   return label==='AAC'?trimAAC(buffer,track.trim):buffer
+  }catch(e){errors.push(label+' '+(e?.name==='Error'?e.message:e?.name||'failed'))}
+ }
+ throw Error('Audio could not be read ('+errors.join(', ')+'). Try importing the original study from Studies or export as H.264 MP4 with AAC.')
+}
+function trimAAC(buffer,seconds){
+ const skip=Math.round(seconds*buffer.sampleRate)
+ if(!skip||skip>=buffer.length)return buffer
+ return {length:buffer.length-skip,sampleRate:buffer.sampleRate,numberOfChannels:buffer.numberOfChannels,
+  getChannelData:i=>buffer.getChannelData(i).subarray(skip)}
+}
+
+// Windowed sinc resampler. Avoid a second OfflineAudioContext and a full
+// render on iPad. Precompute fractional phases for 44.1 and 48 kHz audio.
+function analyseSamples(buffer,band){
+ const ratio=buffer.sampleRate/12000,n=Math.ceil(buffer.length/ratio)
+ const l=buffer.getChannelData(0),r=buffer.numberOfChannels>1?buffer.getChannelData(1):null
+ const mono=new Float32Array(n),side=band&&r?new Float32Array(n):null
+ const cutoff=Math.min(1,.9/ratio),kernels=[]
+ for(let i=0;i<n;i++){
+  const t=i*ratio,base=Math.floor(t),phase=Math.round((t-base)*1024)
+  let k=kernels[phase]
+  if(!k){
+   k=kernels[phase]=new Float32Array(32)
+   let sum=0
+   for(let j=0;j<32;j++){
+    let x=j-15-phase/1024
+    sum+=k[j]=(x?Math.sin(Math.PI*cutoff*x)/(Math.PI*x):cutoff)*(.5+.5*Math.cos(Math.PI*x/16))
+   }
+   for(let j=0;j<32;j++)k[j]/=sum
+  }
+  let a=0,b=0
+  for(let j=Math.max(0,15-base),end=Math.min(32,l.length+15-base);j<end;j++){
+   a+=l[base-15+j]*k[j]
+   if(r)b+=r[base-15+j]*k[j]
+  }
+  mono[i]=r?(a+b)*.5:a
+  if(side)side[i]=(a-b)*.5
+ }
+ if(side)mono.side=side
+ return mono
+}
+async function decodeTrack(file,track,band=false){
+ $('status').textContent='Decoding audio…'
+ const sound=await decodeSound(file,track)
+ $('status').textContent='Preparing analysis samples…'
+ return analyseSamples(sound,band)
+}
 // A lock needs repeated, consistent observations from a single shot.
 // Only the position is propagated. Screen geometry and finger contacts stay local.
 // Reviewed dissolve boundaries for the concert recording, in seconds.
@@ -1604,9 +1712,8 @@ $('isolate').onclick=guard(async()=>{
  const before=performance.now()
  try{
   progress('Reading stereo audio…')
-  let audio=await audioTrack(blob).then(t=>t.blob).catch(()=>blob)
-  const ac=new OfflineAudioContext(2,1,44100)
-  let buffer=await ac.decodeAudioData(await audio.arrayBuffer())
+  const track=await audioTrack(blob).catch(()=>null)
+  let buffer=await decodeSound(blob,track)
   if(cancelled)throw Error('Cancelled')
   const lo=Math.max(0,Math.round((start-1.5)*44100)),hi=Math.min(buffer.length,Math.ceil((stop+1.5)*44100))
   if(hi<=lo)throw Error('No sound at this position.')
@@ -1662,7 +1769,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.0')return message('SOLO 24.0 is current.')
+ if(live.version==='24.1')return message('SOLO 24.1 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
