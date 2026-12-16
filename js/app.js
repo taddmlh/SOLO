@@ -1,4 +1,4 @@
-import {joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
+import {keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
 import {chords} from './chords.js'
 
 const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
@@ -755,7 +755,7 @@ function concertPlan(t){
  return [fret,kind]
 }
 // Infer the best-fitting five-note pattern from runs, limiting the weight of long sustains.
-let pattern=null
+let pattern=null,pins=[]
 function fitPattern(rows){
  let w=Array(12).fill(0),total=0
  for(let i=0,j;i<rows.length;i=j){
@@ -777,7 +777,7 @@ function fitPattern(rows){
 const distant=[[47,50.7,11],[52,53.95,10],[65.1,70.45,15],[75.3,79.8,11],[81,84.9,11],[91,94.9,13],[100,102.3,10]]
 function displayPattern(value){
  pattern=value
- $('scaleName').textContent=pattern?names[pattern.root]+' minor pentatonic · '+Math.round(pattern.fit*100)+'% fit':'No clear pentatonic fit'
+ $('scaleName').textContent=pattern?names[pattern.root]+' '+(pattern.quality||'minor pentatonic')+' · '+Math.round(pattern.fit*100)+'% fit':'Scale uncertain'
  $('scaleDots').disabled=!pattern
 }
 function fillGaps(rows,concert){
@@ -1247,6 +1247,11 @@ function group(){
  infer()
 }
 function infer(){
+ for(const e of events)if(e.originalMidi!=null){
+  if(!e.fixed)e.m=e.originalMidi
+  delete e.originalMidi
+ }
+
  let seq=events.filter(e=>e.m)
  for(let s of slides){
  s.active=false
@@ -1254,7 +1259,18 @@ function infer(){
  if(k>0&&seq[k-1].end===s.end&&seq[k-1].t<=s.t&&seq[k-1].m===s.from&&!seq[k].fixed&&!seq[k-1].fixed)s.active=true
  }
  const enabled=$('shapes').checked
- if(enabled)shapeHints(seq,data,chordAt,e=>bends.some(b=>b[0]<e.end&&b[1]>e.t)||slides.some(s=>s.t<e.end&&s.end>e.t))
+ for(const e of seq){
+  if(e.baseRange)[e.lo,e.hi,e.z]=e.baseRange
+  e.priorFret=null;e.context=null
+  if(!enabled||dataWasConcert||e.fixed||!e.lo)continue
+  const span=data.slice(Math.round(e.t/.03),Math.round(e.end/.03))
+  if(span.length&&span.every(d=>['held','wide','inferred','early'].includes(d[11]))){
+   e.baseRange=[e.lo,e.hi,e.z];e.priorFret=e.lo
+   e.lo=0;e.hi=22;e.z=null
+  }
+ }
+ if(!dataWasConcert)displayPattern((enabled&&keyFit(data,harmony))||fitPattern(data))
+ if(enabled)shapeHints(seq,data,chordAt,e=>bends.some(b=>b[0]<e.end&&b[1]>e.t)||slides.some(s=>s.t<e.end&&s.end>e.t),pins,pattern)
  else for(const e of seq){e.shape='';e.extra=[];e.grips=[];e.phrase=null;e.window=null;e.planned=null}
  let move=(a,b,e,h)=>{
  if(enabled&&a.grip&&b.grip&&e.t-h.end<1.4){
@@ -1313,7 +1329,7 @@ function infer(){
  for(let k=Math.max(1,e.f-3);k<=e.f;k++){
  let loss=.8*Math.abs(k-start)+near.reduce((v,h)=>v+Math.max(0,k-h.f,h.f-k-3),0)
  if(loss<best){best=loss;e.finger=['Index','Middle','Ring','Little'][e.f-k]}}
- let anchor=data[Math.round(e.t/.03)]?.[4]??e.window
+ let anchor=e.window??data[Math.round(e.t/.03)]?.[4]
  if(anchor!=null&&e.f>=anchor&&e.f<=anchor+3)e.finger=['Index','Middle','Ring','Little'][e.f-anchor]
  if(!e.f)e.finger='Open string'
  let slide=slides.find(s=>s.active&&s.end===e.t)
@@ -1385,6 +1401,7 @@ async function load(file,re=false,prime=true,saved=null){
  v.pause();$('clear').click();history=[];events=[];curve=[];bends=[];vib=[];slides=[];vibratos=[];data=[];editing=false;dirty=true;tabEnd=0;harmony=[];chordError=false
  try{
  if(!re){
+ pins=saved?.pins||[];showPins()
  studyKey=saved?.key||crypto.randomUUID()
  clearOutput()
  lastFile=file;demo=!file
@@ -1622,7 +1639,7 @@ function draw(e,n,amt=0,t=0){
 
  ctx.clearRect(0,0,1600,300);ctx.fillStyle='#302b29';ctx.fillRect(80,39,1500,235)
  let d=data[Math.floor(t/.03+1e-7)],lo=d?.[4],hi=d?.[5]
- const guessed=lo==null&&e?.window!=null
+ const guessed=e?.window!=null&&(lo==null||e.priorFret!=null)
  if(guessed){lo=e.window;hi=lo+3}
  if(lo!=null){
  ctx.fillStyle=['seen','review'].includes(d[11])?'rgba(87,220,201,.19)':'rgba(155,153,237,.24)';ctx.fillRect(50+66*lo,39,(hi-lo+1)*66,235)
@@ -1654,7 +1671,11 @@ function draw(e,n,amt=0,t=0){
  $('up').textContent=n?'Next  ○  '+name(n.m)+' · '+(n.s+1)+' / '+n.f:''
  $('guess').textContent=e?.m?(e.f?((!e.fixed&&lo!=null&&!slide?['Index','Middle','Ring','Little'][e.f-lo]:null)||e.finger)+' finger suggested':'Open string'):''
  $('alternative').textContent=e?.shape?e.shape+' · estimate':e?.alt||''
- if(guessed)$('info').textContent='Position inferred from fingering'
+ if(guessed){
+ const grip=e.context?.best
+ const fits=grip&&lo<=grip.lo&&hi>=grip.hi
+ $('info').textContent=fits?e.context.label+' shape'+(e.context.near!=null?' · near fret '+Math.round(e.context.near):' · inferred'):e.context?.near!=null?'Near fret '+Math.round(e.context.near)+' · estimated':'Position inferred from fingering'
+ }
  $('edit').classList.toggle('on',editing);$('hint').textContent=editing?'Select the correct string and fret on the diagram.':'Space to play or pause · Arrow keys step through notes · Drag the playhead to scrub'
 }
 function stamp(t){
@@ -1676,8 +1697,9 @@ function reference(e,t){
  $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
  $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(d,t)
+ if(e?.originalMidi)$('refTrace').textContent='Lower octave · inferred'
  $('refHand').textContent=$('scope').textContent
- $('refScale').textContent=pattern&&e?.m?names[pattern.root]+' minor pent. · '+(pattern.pcs.includes(e.m%12)?'Yes':'No'):'—'
+ $('refScale').textContent=pattern&&e?.m?names[pattern.root]+' '+(pattern.quality||'minor pent.')+' · '+(pattern.pcs.includes(e.m%12)?'Yes':'No'):'—'
  let agree=0,total=0
  if(e?.m){
  for(let k=Math.round(e.t/.03);k<Math.round(e.end/.03);k++){
@@ -1731,10 +1753,32 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.5',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.6',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
+function showPins(){
+ const list=$('pinList')
+ list.replaceChildren()
+ for(const pin of pins){
+  const btn=document.createElement('button')
+  btn.textContent=time(pin.start)+'–'+time(pin.end)+' · ~'+pin.fret+' ×'
+  btn.onclick=()=>{
+   if(busy||separating)return
+   pins=pins.filter(p=>p!==pin);showPins();infer()
+  }
+  list.append(btn)
+ }
+}
+for(let i=1;i<=22;i++)$('nearFret').add(new Option('Near fret '+i,i))
+$('nearFret').value='5'
+$('addPin').onclick=()=>{
+ if(busy||separating||!data.length)return
+ const loop=A!=null&&B!=null
+ const start=loop?A:Math.max(0,v.currentTime-3),end=loop?B:Math.min(v.duration,v.currentTime+3)
+ pins.unshift({start,end,fret:+$('nearFret').value})
+ $('shapes').checked=true;showPins();infer()
+}
 $('scaleDots').onchange=()=>dirty=true
 $('run').onclick=()=>load(null,true);$('reset').onclick=()=>{second=false;load()}
 $('second').onclick=()=>{second=true;load()}
@@ -1783,7 +1827,7 @@ async function saveStudy(){
  let name=demo?'Study '+(second?'2':'1'):blob.name||'Video'
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const meta={name,key:studyKey,updated:Date.now()}
- const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
+ const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,studyKey);s('index').put(meta,studyKey)})
  navigator.storage?.persist?.().catch(()=>{})
  await listStudies();message('Saved on this device · '+name)
@@ -1954,7 +1998,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.5')return message('SOLO 24.5 is current.')
+ if(live.version==='24.6')return message('SOLO 24.6 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
