@@ -3,7 +3,7 @@
 export function anchorTrack(rows){
  const result=Array(rows.length),seen=[]
  for(let i=0;i<rows.length;i++){
-  const d=rows[i],close=['seen','review'].includes(d[11])
+  const d=rows[i],close=['seen','review','nut'].includes(d[11])
   const fret=close?d[4]:d[15]?.index
   if(fret!=null)seen[i]={i,fret,close}
  }

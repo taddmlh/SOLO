@@ -85,11 +85,11 @@ export function stableNecks(raw,shots,mixed){
    const q=raw[j]
    if(!q||mixed.has(j)||shots[j]!==shots[i]||Math.abs(q.tip-r.tip)>36||
      Math.abs(q.hand-r.hand)>27||Math.abs(q.m-r.m)>.16||Math.abs(q.index-r.index)>2)continue
-   if(!!r.arm!==!!q.arm)continue
+   if(!!r.outline!==!!q.outline||!!r.maple!==!!q.maple||!!r.head!==!!q.head||!!r.arm!==!!q.arm)continue
    if(q.arm)wrists.push(q.hand)
    nearby.push(q.index)
   }
-  if(nearby.length<(r.small?5:4))return null
+  if(nearby.length<(r.head?2:r.outline?3:r.small?5:4))return null
   const hand=wrists.length?Math.round((r.hand+wrists.sort((a,b)=>a-b)[wrists.length>>1])/2):r.hand
   return {...r,hand,index:nearby.sort((a,b)=>a-b)[nearby.length>>1]}
  })

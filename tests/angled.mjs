@@ -29,3 +29,55 @@ for(const pitch of [0,57,69]){
 assert.equal(recoverRun(Array(6).fill(0),rows.slice(0,6)).size,0)
 assert.equal(recoverRun(Array(18).fill(0),rows.map(()=>[])).size,0)
 console.log('Angled fret detection and treble recovery passed')
+
+import {mapleView,nutView,nutPositions,constrainNut} from '../js/angled.js'
+import {stableNecks} from '../js/wide.js'
+function studio(flip,wires){
+ const px=new Uint8Array(600*450*4)
+ const frets=Array.from({length:22},(_,i)=>Math.round(450-336*(1-2**(-(i+1)/12))))
+ for(let x=210;x<455;x++)for(let h=-18;h<46;h++){
+  const hand=x>=300&&x<=325
+  if(!hand&&(h<0||h>=26))continue
+  const y=Math.round(280-.18*x)+h
+  const color=hand?[170,92,81]:Math.abs(x-450)<=1?[240,219,190]:
+   wires&&frets.includes(x)?[58,28,19]:[181,121,65]
+  px.set(color,(600*y+(flip?599-x:x))*4)
+ }
+ return px
+}
+for(const flip of [0,1]){
+ const view=mapleView(studio(flip,true),flip)
+ assert.ok(view?.maple&&Math.abs(view.nut-450)<=1&&view.index>=6&&view.index<=9)
+ assert.equal(mapleView(studio(flip,false),flip),null)
+ assert.equal(nutView(studio(flip,true),flip),null)
+}
+const tight={head:true,index:1,hand:275,tip:415,m:-.24}
+assert.equal(stableNecks([tight],[1],new Set())[0],null)
+assert.deepEqual(nutPositions([tight,null,tight],[1,1,1],new Set()),[1,1,1])
+assert.deepEqual(nutPositions([tight,null,tight],[1,1,2],new Set()),[1,null,1])
+assert.deepEqual(nutPositions([tight,null,tight],[1,1,1],new Set([1])),[1,null,1])
+const notes=[80,80,80,85,85,85,67,67]
+const evidence=notes.map((_,i)=>Object.assign([],{4:1,5:4,11:'nut',14:i<3?[]:[[61,245,true]]}))
+constrainNut(notes,evidence,[64,59,55,50,45,40])
+assert.deepEqual(notes,[0,0,0,61,61,61,67,67])
+console.log('Maple neck geometry, bounded gaps and harmonic limits passed')
+
+import {silhouette} from '../js/angled.js'
+function outdoor(flip,neck){
+ const px=new Uint8Array(600*450*4).fill(165)
+ for(let x=220;x<420;x++)for(let y=110;y<300;y++){
+  const h=y-150+.6*(x-400)
+  const color=Math.abs(x-400)<13&&Math.abs(y-150)<12?[35,70,102]:
+    !neck?null:Math.abs(x-350)<10&&Math.abs(h)<24?[100,56,49]:
+    x<396&&Math.abs(h)<15?[48,43,46]:null
+  if(color)px.set(color,(600*y+(flip?599-x:x))*4)
+ }
+ return px
+}
+for(const flip of [0,1]){
+ const view=silhouette(outdoor(flip,true),flip)
+ assert.ok(view?.outline&&Math.abs(view.hand-350)<12)
+ assert.equal(silhouette(outdoor(flip,false),flip),null)
+}
+assert.deepEqual(nutPositions([tight,null,null,tight],[0,0,0,0],new Set([1])),[1,null,null,1])
+console.log('Silhouette geometry and fade boundaries passed')
