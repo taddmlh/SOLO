@@ -39,7 +39,8 @@ function bandFit(px,flip,small){
  if(span<(small?75:135)||tip>=590||score*step<span*(small ? .58:.46))return null
  const width=band.map(p=>p[2]).sort((a,b)=>a-b)[Math.floor(band.length/2)]
  // Stop at the broad body, ignoring narrow edges on the picking arm.
- const heel=band.find(([x],i)=>x>=tip-width*18&&band[i+4]?.[0]-x<=width*2)?.[0]
+ const arm=small?null:wristAxis(px,flip,tip,Y,width)
+ const heel=arm?Math.max(0,Math.round(tip-20*width)):band.find(([x],i)=>x>=tip-width*18&&band[i+4]?.[0]-x<=width*2)?.[0]
  const len=tip-heel
  if(!heel||len/width<9||len<(small?73:125)||small&&(len>143||width>9||warm(tip+5,Y(tip+5))))return null
  const nut=Math.round(tip-.26*len)
@@ -67,10 +68,11 @@ function bandFit(px,flip,small){
   if(clear([j+radius,j+3*radius])<radius*.4)continue
   if(q>best){best=q;hand=votes[j][0]}
  }
+ if(arm){hand=arm.x;best=1}
  if(best<(small ? .28:.16))return null
  const fraction=(nut-hand)*.72/(nut-heel)
  const index=Math.max(1,Math.round(-12*Math.log2(1-fraction)-1))
- return {heel,tip,nut,hand,index,width,m,c,best,small}
+ return {heel,tip,nut,hand,index,width,m,c,best,small,arm}
 }
 
 // Require several independent video observations in the same shot.
@@ -78,15 +80,18 @@ function bandFit(px,flip,small){
 export function stableNecks(raw,shots,mixed){
  return raw.map((r,i)=>{
   if(!r||mixed.has(i))return null
-  const nearby=[]
+  const nearby=[],wrists=[]
   for(let j=i-3;j<=i+3;j++){
    const q=raw[j]
    if(!q||mixed.has(j)||shots[j]!==shots[i]||Math.abs(q.tip-r.tip)>36||
      Math.abs(q.hand-r.hand)>27||Math.abs(q.m-r.m)>.16||Math.abs(q.index-r.index)>2)continue
+   if(!!r.arm!==!!q.arm)continue
+   if(q.arm)wrists.push(q.hand)
    nearby.push(q.index)
   }
   if(nearby.length<(r.small?5:4))return null
-  return {...r,index:nearby.sort((a,b)=>a-b)[nearby.length>>1]}
+  const hand=wrists.length?Math.round((r.hand+wrists.sort((a,b)=>a-b)[wrists.length>>1])/2):r.hand
+  return {...r,hand,index:nearby.sort((a,b)=>a-b)[nearby.length>>1]}
  })
 }
 
@@ -143,4 +148,34 @@ export function roughHints(raw,wide,shots,mixed){
   }
   return null
  })
+}
+
+// Follow a contrasting wrist back toward the underside of the neck.
+// Sample in coordinates parallel to the strings. Require both flanks
+// to stay visible so a shirt edge alone cannot look like a forearm.
+function wristAxis(px,flip,tip,Y,width){
+ const light=(x,d)=>{
+  x=Math.round(x)
+  const i=(600*(Y(x)+Math.round(d))+(flip?599-x:x))*4
+  return (px[i]+2*px[i+1]+px[i+2])/4
+ }
+ let winner=null,score=0
+ for(let x=Math.max(120,Math.round(tip-16*width));x<tip-5*width;x+=2){
+  for(const slope of [-.45,-.25,0,.25,.45,.65,.85,1]){
+   let total=0,visible=0
+   for(let j=0;j<7;j++){
+    const d=width*(1.45+j*.43),u=x+slope*(d-width)
+    const center=(light(u,d)+light(u-.42*width,d)+light(u+.42*width,d))/3
+    const flank=side=>(light(u+side*width*1.65,d)+light(u+side*width*2.1,d))/2
+    const l=flank(-1),r=flank(1)
+    const contrast=Math.min(l,r)-center
+    if(contrast>33)visible++
+    total+=Math.max(-50,Math.min(130,contrast))
+   }
+   if(visible>=5&&total>score&&total>360){
+    score=total;winner={x,slope}
+   }
+  }
+ }
+ return winner
 }

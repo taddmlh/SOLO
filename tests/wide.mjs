@@ -34,3 +34,25 @@ const gap=[null,null,null]
 assert.equal(roughHints([w,null,w],gap,[0,0,0],new Set())[1],w.index)
 assert.equal(roughHints([w,null,w],gap,[0,1,1],new Set())[1],null)
 assert.equal(roughHints([w,null,w],gap,[0,0,0],new Set([1]))[1],null)
+
+// A narrow warm patch near the nut competes with a wrist below the neck.
+// The wrist is connected to a diagonally moving forearm against a light shirt.
+for(const flip of [0,1]){
+ const sequence=[]
+ for(let step=0;step<7;step++){
+  const px=frame(-.6,flip)
+  const actual=350+2*step
+  for(let x=300;x<440;x++)for(let d=14;d<70;d++){
+   const y=Math.round(250-.6*(x-410))+d
+   const forearm=Math.abs(x-actual-.45*(d-13))<15
+   px.set(forearm?[27,22,23,255]:[222,193,201,255],4*(y*600+(flip?599-x:x)))
+  }
+  const neck=wideNeck(px,flip)
+  assert.ok(neck?.arm&&Math.abs(neck.hand-actual)<8)
+  sequence.push(neck)
+ }
+ const track=stableNecks(sequence,shots,new Set())
+ assert.ok(track.every(q=>q?.arm&&q.hand<390))
+ assert.ok(track[6].hand>track[0].hand)
+}
+console.log('Moving wrist beats a false near-nut highlight in both orientations')

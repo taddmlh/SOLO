@@ -29,7 +29,7 @@ section>article{grid-column:1/-1;margin-top:0;min-width:0}
 #isolate,#store,[aria-expanded="true"]{color:#11261f;background:#8df6ce;font-weight:650}#weights{max-width:100%}
 @media(max-width:900px){header small{display:none}header button,header label{padding:9px 10px;font-size:13px}}
 </style>
-<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 24.7</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
+<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 24.8</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
 <div id=message role=status hidden></div>
 <section class=tray id=shelf hidden><div class=row><b>On this device</b><button id=store>Save study</button><label>Import studies<input hidden type=file id=pack accept=".html,text/html"></label></div>
 <p>Save a video with its transcription and edits. To load both original studies, choose your copy of SOLO.html (v23).</p><div id=recent></div></section>
@@ -40,8 +40,8 @@ section>article{grid-column:1/-1;margin-top:0;min-width:0}
 <details><summary>Model storage</summary><p>For offline setup, select the <a href="https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/0c850a01007f48d94900b21b49a0d0ae1a17239f/htdemucs_6s.onnx">pinned ONNX file</a> before separating. The first run saves the verified model on this device.</p><input type=file id=weights accept=".onnx"><button id=forget>Clear cached model</button></details>
 </section>
 <div id=boot style="padding:12px;background:#382e21;color:#ffdbac">If this message stays visible, the preview has not started SOLO. Serve this project over HTTPS or localhost.</div><div id=notice hidden role=alert style="padding:12px;color:#ffce94"><span id=problem></span> <button id=retry>Retry</button></div>
-<section><div class="stage"><video id=v playsinline preload="auto" webkit-playsinline></video><canvas id=overlay width=600 height=450></canvas><label class=mapbutton><input id=showmap type=checkbox> Fret map</label></div><aside><div><small id=status>Waiting for player</small></div><div><small>ESTIMATED LEAD</small><div><h1 id=note>—</h1><span id=pos></span></div><div id=reference><b id=refId>#—</b><time id=refTime>00:00.000</time><button id=debug aria-expanded=false aria-controls=diagnosis>Debug</button></div><div id=diagnosis hidden>
-<div>Analysis v24.7<span id=refStudy></span></div>
+<section><div class="stage"><video id=v playsinline preload="auto" webkit-playsinline></video><canvas id=pausedFrame hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#07080a;border-radius:14px;pointer-events:none"></canvas><canvas id=overlay width=600 height=450></canvas><label class=mapbutton><input id=showmap type=checkbox> Fret map</label></div><aside><div><small id=status>Waiting for player</small></div><div><small>ESTIMATED LEAD</small><div><h1 id=note>—</h1><span id=pos></span></div><div id=reference><b id=refId>#—</b><time id=refTime>00:00.000</time><button id=debug aria-expanded=false aria-controls=diagnosis>Debug</button></div><div id=diagnosis hidden>
+<div>Analysis v24.8<span id=refStudy></span></div>
 <div>Note start<span id=refStart></span></div>
 <div>Detected pitch<span id=refHz></span></div>
 <div>Camera<span id=refCamera></span></div><div>Hand confidence<span id=refConfidence></span></div><div>Audio pass<span id=refAudio></span></div><div>Hand position<span id=refHand></span></div>

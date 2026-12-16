@@ -557,7 +557,7 @@ function shotStatus(d,t){
  
  $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?'Wide neck':views[i][1])
  let m=d?.[11]
- $('refConfidence').textContent=d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refConfidence').textContent=d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
  $('refAudio').textContent=audioMode
 }
 // Detect gradual transitions by comparing both ends of a sliding window.
@@ -1390,6 +1390,7 @@ async function load(file,re=false,prime=true,saved=null){
  if(busy&&!opening)return
  if(re&&!blob)return
  let stem=null
+ discardFrame()
  if(re)clearOutput()
  if(!re){$('stem').value='';dataWasConcert=false}
  const selected=$('stem').files?.[0]
@@ -1468,9 +1469,49 @@ async function load(file,re=false,prime=true,saved=null){
  finally{if(generation===token){v.onseeked=null;busy=false;dirty=true;$('file').disabled=false;$('run').disabled=$('second').disabled=$('reset').disabled=false}}
 }
 const overlay=$('overlay'),oc=overlay.getContext('2d')
+// Keep a paused frame and its map together during asynchronous seeks.
+// WebKit can leave the previous video surface painted after currentTime changes.
+const still=$('pausedFrame'),stillPen=still.getContext('2d')
+let presented=null,frameEpoch=0,settling=false
+function discardFrame(){
+ frameEpoch++;still.hidden=true;presented=null;settling=false
+}
+function captureFrame(){
+ if(busy||!v.paused||v.seeking||!v.videoWidth||v.readyState<2)return
+ const epoch=++frameEpoch
+ settling=true
+ const paint=()=>{
+  if(epoch!==frameEpoch||busy||v.seeking||!v.paused)return
+  const ratio=Math.min(1,1440/v.videoWidth,1080/v.videoHeight)
+  still.width=Math.round(v.videoWidth*ratio);still.height=Math.round(v.videoHeight*ratio)
+  try{stillPen.drawImage(v,0,0,still.width,still.height);still.hidden=false}
+  catch{still.hidden=true}
+  settling=false;dirty=true
+ }
+ requestAnimationFrame(()=>requestAnimationFrame(paint))
+ // Refresh once for delayed decoder presentation on paused mobile players.
+ setTimeout(paint,140)
+}
+v.addEventListener('seeking',()=>{discardFrame();oc.clearRect(0,0,600,450)})
+v.addEventListener('seeked',captureFrame)
+v.addEventListener('pause',captureFrame)
+v.addEventListener('loadeddata',captureFrame)
+v.addEventListener('play',discardFrame)
+v.addEventListener('emptied',discardFrame)
+if(v.requestVideoFrameCallback){
+ const frame=(now,meta)=>{
+  if(!busy&&!v.seeking){
+   presented=meta.mediaTime
+   if(v.paused&&Math.abs(meta.mediaTime-v.currentTime)<.1)captureFrame()
+  }
+  v.requestVideoFrameCallback(frame)
+ }
+ v.requestVideoFrameCallback(frame)
+}
 function drawOverlay(t){
  oc.clearRect(0,0,600,450)
- if(!$('showmap').checked)return
+ if(!$('showmap').checked||v.seeking||settling||v.readyState<2)return
+ if(!v.paused&&presented!=null&&Math.abs(presented-t)<.15)t=presented
  if(v.videoWidth&&v.clientWidth){
  let scale=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight)
  let w=scale*v.videoWidth,h=scale*v.videoHeight
@@ -1482,7 +1523,14 @@ function drawOverlay(t){
   const X=x=>flip?599-x:x
   oc.save();oc.lineWidth=2;oc.strokeStyle='#8df6ce'
   oc.beginPath();oc.moveTo(X(heel),heel*m+c);oc.lineTo(X(tip),tip*m+c);oc.stroke()
-  oc.beginPath();oc.arc(X(hand),hand*m+c,width*1.45,0,Math.PI*2);oc.stroke()
+  const arm=d[15].arm
+  const cy=hand*m+c+(arm?width*.7:0)
+  if(arm){
+   const wrist=hand+arm.slope*width*3
+   oc.setLineDash([4,3]);oc.beginPath();oc.moveTo(X(hand),cy)
+   oc.lineTo(X(wrist),wrist*m+c+4*width);oc.stroke();oc.setLineDash([])
+  }
+  oc.beginPath();oc.arc(X(hand),cy,width*1.45,0,Math.PI*2);oc.stroke()
   oc.fillStyle='#ffbf77';oc.fillRect(X(nut)-1,nut*m+c-width,3,2*width)
   oc.restore();return
  }
@@ -1655,13 +1703,15 @@ function draw(e,n,amt=0,t=0){
  ctx.clearRect(0,0,1600,300);ctx.fillStyle='#302b29';ctx.fillRect(80,39,1500,235)
  let d=data[Math.floor(t/.03+1e-7)],lo=d?.[4],hi=d?.[5]
  const guessed=e?.window!=null&&(lo==null||e.priorFret!=null)
+ const between=!e?.m&&lo==null&&d?.[15]
+ if(between){lo=between.index;hi=lo+3}
  if(guessed){lo=e.window;hi=lo+3}
  if(lo!=null){
  ctx.fillStyle=['seen','review'].includes(d[11])?'rgba(87,220,201,.19)':'rgba(155,153,237,.24)';ctx.fillRect(50+66*lo,39,(hi-lo+1)*66,235)
  ctx.fillStyle='rgba(87,220,201,.16)';ctx.fillRect(50+66*lo,39,66,235);ctx.fillStyle='#69cdbc';ctx.fillRect(50+66*lo,274,(hi-lo+1)*66,4)
  }
  paintCells(d,(s,f,colour)=>{ctx.fillStyle=colour;ctx.fillRect(52+66*f,38+s*40,60,36)})
- $('scope').textContent=lo!=null?(guessed?(e.wideIndex!=null?'Wide estimate':e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
+ $('scope').textContent=lo!=null?(between?'Wide estimate':guessed?(e.wideIndex!=null?'Wide estimate':e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
  if(n&&lo!=null&&(n.f<lo||n.f>hi)&&!slide)n=null
  ctx.textAlign='center';ctx.font='21px system-ui'
  for(let f=0;f<=22;f++){let x=82+f*66;ctx.fillStyle='#b3bbc5';ctx.fillText(f,x,26);ctx.fillStyle=f?'#807773':'#eee1c7';ctx.fillRect(x+31,39,f?3:7,235)
@@ -1686,6 +1736,7 @@ function draw(e,n,amt=0,t=0){
  $('up').textContent=n?'Next  ○  '+name(n.m)+' · '+(n.s+1)+' / '+n.f:''
  $('guess').textContent=e?.m?(e.f?((!e.fixed&&lo!=null&&!slide?['Index','Middle','Ring','Little'][e.f-lo]:null)||e.finger)+' finger suggested':'Open string'):''
  $('alternative').textContent=e?.shape?e.shape+' · estimate':e?.alt||''
+ if(between)$('info').textContent='Hand visible · no confirmed attack'
  if(guessed){
  const grip=e.context?.best
  const fits=grip&&lo<=grip.lo&&hi>=grip.hi
@@ -1768,7 +1819,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.7',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.8',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2013,7 +2064,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.7')return message('SOLO 24.7 is current.')
+ if(live.version==='24.8')return message('SOLO 24.8 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
