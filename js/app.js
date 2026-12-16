@@ -841,12 +841,12 @@ function concertAnalysis(offset){
  return d
  })
 }
-async function analyse(blob,calibrate=false,stem=null){
- if((demo&&second||dataWasConcert&&concertData)&&$('direction').selectedIndex!==2&&!stem)return concertAnalysis(+$('tune').value/100)
+async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
+ if(!fresh&&(demo&&second||dataWasConcert&&concertData)&&$('direction').selectedIndex!==2&&!stem)return concertAnalysis(+$('tune').value/100)
 
  let prevPixels,prevRaw,hands=[],rough=[],shots=[],scenes=[],shot=0
  let dir=$('direction').selectedIndex,can=document.createElement('canvas');can.width=600;can.height=450;let g=can.getContext('2d',{willReadFrequently:true})
- if(dir!==2&&!reviewedVideo&&!(demo&&second))for(let t=.05;t<v.duration-.01;t+=.15){
+ if(!reuse&&dir!==2&&(fresh||!reviewedVideo&&!(demo&&second)))for(let t=.05;t<v.duration-.01;t+=.15){
  await new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('Video seek timed out')),5000);v.onseeked=()=>{clearTimeout(timer);resolve()};v.currentTime=t;if(!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<.01)v.onseeked()})
  g.drawImage(v,0,0,600,450)
  let pixels=g.getImageData(0,0,600,450).data,scene=signature(pixels)
@@ -895,7 +895,7 @@ async function analyse(blob,calibrate=false,stem=null){
  rough=calibrateMotion(rough,shots,mixed)
  const wide=stableNecks(rough,shots,mixed),hints=roughHints(rough,wide,shots,mixed)
  const {track,mode}=planPositions(hands,shots)
- views=classify(hands,shots,mode,mixed)
+ views=reuse?reuse.views:classify(hands,shots,mode,mixed)
  $('status').textContent='Pass 2 · Hand positions'
 
  if(stem)concertMatch=demo&&second||(!demo&&dataWasConcert)
@@ -909,7 +909,7 @@ async function analyse(blob,calibrate=false,stem=null){
  // An attack can briefly emphasise the second harmonic. Require a lower
  // partial series, a contiguous octave neighbour and a stable hand window.
  let pitchOf=f=>f?Math.round(69+12*Math.log2(f/440)-offset):0
- if(concertMatch&&dir!==2){
+ if(!fresh&&concertMatch&&dir!==2){
  if(!stem&&concertData)return concertAnalysis(offset)
  return frames.map(([f,p],i)=>{
  let [lo,mode]=concertPlan(i*.03)
@@ -947,6 +947,13 @@ async function analyse(blob,calibrate=false,stem=null){
  i=j
  }
  let rows=frames.map(([f,p],i)=>{
+ if(reuse){
+  const r=reuse.data[i]
+  const m=p>threshold&&f?pitchOf(f):0
+  if(!r)return [m,p,null,f,null,null,true,null,null,null,false,'audio']
+  // Copy only camera evidence. Recompute audio, sustains and peak lists.
+  return [m,p,r[2],f,r[4],r[5],r[6],r[7],r[8],r[9],false,r[11],r[12],null,null,r[15]]
+ }
  let at=Math.max(0,(i*.03-.05)/.15),k=Math.floor(at),u=at-k
  k=Math.min(k,Math.max(0,hands.length-1))
  if(shots[k]!==shots[k+1]||mode[k]!==mode[k+1]||mode[k]!=='seen'){
@@ -1432,7 +1439,7 @@ async function load(file,re=false,prime=true,saved=null){
  if(re&&!blob)return
  let stem=null
  discardFrame()
- if(re)clearOutput()
+ if(!re){previousResult=null;showingPrevious=false;syncCompare()}
  if(!re){$('stem').value='';dataWasConcert=false}
  const selected=$('stem').files?.[0]
  if(selected&&re){
@@ -1443,6 +1450,10 @@ async function load(file,re=false,prime=true,saved=null){
  }catch(e){$('notice').hidden=false;$('status').textContent='Check guitar stem';$('problem').textContent=e.message;return}
  finally{busy=false}
  }
+ const prior=re&&data.length?captureResult():null
+ const reuse=prior&&trackDirection===$('direction').selectedIndex&&$('reuse').checked&&!$('reuse').disabled?prior:null
+ const resumeTime=re?v.currentTime:0
+ const loop=[A,B,$('range').textContent]
  let token=++generation;views=[];shotAt=[];audioMode="Solo"
  if(opening)opening()
  busy=true;$('notice').hidden=true;$('status').textContent='Opening video…'
@@ -1460,12 +1471,12 @@ async function load(file,re=false,prime=true,saved=null){
  await prepareMedia(url,prime)
  if(generation!==token)return
  $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
- reviewedVideo=demo?second:await matchesReviewedVideo(blob)
+ reviewedVideo=!re&&!saved?.fresh&&(demo?second:await matchesReviewedVideo(blob))
  $('status').textContent=reviewedVideo?'Matching reviewed positions…':demo&&!re?'Loading fretboard…':'Locating close-ups…'
  if(saved){
  $('shapes').checked=saved.shapes??true;data=saved.data;views=saved.views;audioMode=saved.audioMode
  $('tune').value=saved.tune;$('direction').selectedIndex=saved.dir;$('cut').value=saved.cut;$('band').selectedIndex=saved.band
- }else data=demo&&!re&&ready?(second?concertData:ready).map(r=>r.slice()):await analyse(blob,!re,stem)
+ }else data=demo&&!re&&ready?(second?concertData:ready).map(r=>r.slice()):await analyse(blob,!re,stem,re,reuse)
  if(saved?.harmony?.length)harmony=saved.harmony
  if(!harmony.length){
   try{
@@ -1474,7 +1485,10 @@ async function load(file,re=false,prime=true,saved=null){
   }catch{chordError=true}
  }
  $('chordExport').disabled=!harmony.length
- const restorePositions=reviewedVideo&&$('direction').selectedIndex!==2&&!data.some(r=>r[11]==='review')
+ // A fresh scan can fail under stage lighting. Retain verified positions
+ // for this recording only, without inventing any image coordinates.
+ const fallback=re&&!reuse&&prior?.dataWasConcert&&!data.some(r=>r[7]||r[15])
+ const restorePositions=(reviewedVideo||fallback)&&$('direction').selectedIndex!==2&&!data.some(r=>r[11]==='review')
  if(restorePositions){
   applyReviewedPositions(data)
   if(saved?.baseline?.data){
@@ -1485,28 +1499,46 @@ async function load(file,re=false,prime=true,saved=null){
  }
  dataWasConcert=data.some(r=>r[11]==='review')
  indexShots(saved&&!restorePositions?data.map(d=>d.slice()):data,dataWasConcert)
- if(!saved||restorePositions)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
+ if(reuse)displayPattern(fitPattern(data));else if(!saved||restorePositions)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
  for(let i=1;i<data.length;i++)if(data[i][11]==='fade'&&data[i-1][4]!=null){
  for(let k of [2,4,5])data[i][k]=data[i-1][k]
  }
  audioMode=saved?saved.audioMode:stem?'Guitar stem':dataWasConcert&&!restorePositions?'Stereo · prepared':demo&&!re?'Solo · prepared':audioMode
- $('showmap').disabled=!!data.some(d=>d[11]==='review')
- $('showmap').parentElement.style.display=$('showmap').disabled?'none':''
+ freshStudy=re||!!saved?.fresh
+ trackDirection=reuse?reuse.trackDirection:$('direction').selectedIndex
+ trackSaved=!!(saved?.tracking||reuse)
+ $('reuse').checked=trackSaved
+ hasMap=data.some(d=>d[7]||d[15])
+ if(re&&trackDirection!==2||saved?.tracking)$('showmap').checked=true
  analysisOffset=Number($('tune').value)/100
+ if(saved?.rendered&&!restorePositions){
+  ;({events,curve,bends,slides,vib,vibratos}=saved.rendered)
+  layoutTab()
+ }else{
  group()
  let serial=0
  events.forEach((e,i)=>{e.id=e.m?'#'+String(++serial).padStart(3,'0'):'M'+String(i+1).padStart(3,'0')})
  if(saved){
  for(let fix of saved.fixes) {let e=events.find(e=>e.t===fix.t);if(e)Object.assign(e,fix)}
  infer()
- if(saved.stem)present(saved.stem,saved.region)
  }
+ }
+ if(saved?.stem)present(saved.stem,saved.region)
  $('refStudy').textContent=demo?(second?'Study 02':'Study 01'):(blob.name||'Video')
- v.currentTime=saved?.position||0;v.playbackRate=parseFloat($('speed').value)
+ v.currentTime=saved?.position||resumeTime;v.playbackRate=parseFloat($('speed').value)
  $('status').textContent=stem?'Guitar stem · original playback':demo?(second?'Study 2 · Lead filter':'Study 1 · Solo'):blob.name
  if(saved){A=saved.a;B=saved.b;$('range').textContent=A!=null&&B!=null?time(A)+' → '+time(B):'Mark the start and end during playback.'}
  baseline=null
- }catch(e){if(generation===token)reportError(e.message||'Could not open video.')}
+ if(prior){
+  previousResult=prior;studyKey=crypto.randomUUID()
+  ;[A,B,$('range').textContent]=loop
+  $('revert').disabled=true
+ }
+ syncCompare()
+ }catch(e){if(generation===token){
+  if(prior){restoreResult(prior);syncCompare();v.currentTime=resumeTime;[A,B,$('range').textContent]=loop}
+  reportError(e.message||'Could not open video.')
+ }}
  finally{if(generation===token){v.onseeked=null;busy=false;dirty=true;$('file').disabled=false;$('run').disabled=$('second').disabled=$('reset').disabled=false}}
 }
 const overlay=$('overlay'),oc=overlay.getContext('2d')
@@ -1549,7 +1581,13 @@ if(v.requestVideoFrameCallback){
  }
  v.requestVideoFrameCallback(frame)
 }
+let hasMap=false,freshStudy=false,trackSaved=false,trackDirection=0
 function drawOverlay(t){
+ const hint=$('mapNote'),row=data[Math.floor(t/.03)]
+ const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
+  !row?.[7]&&!row?.[15]?'No visual lock in this frame':''
+ hint.hidden=!$('showmap').checked||!explanation
+ if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
  oc.clearRect(0,0,600,450)
  if(!$('showmap').checked||v.seeking||settling||v.readyState<2)return
  if(!v.paused&&presented!=null&&Math.abs(presented-t)<.15)t=presented
@@ -1904,7 +1942,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.1',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.2',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -1915,7 +1953,7 @@ function showPins(){
   const btn=document.createElement('button')
   btn.textContent=time(pin.start)+'–'+time(pin.end)+' · ~'+pin.fret+' ×'
   btn.onclick=()=>{
-   if(busy||separating)return
+   if(busy||separating||showingPrevious)return
    pins=pins.filter(p=>p!==pin);showPins();infer()
   }
   list.append(btn)
@@ -1939,6 +1977,42 @@ const message=t=>{$('message').hidden=!t;$('message').textContent=t}
 const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.message||String(e))}}
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
+}
+// Keep the two analyses independent and share only the video clock.
+let previousResult=null,showingPrevious=false
+function captureResult(){
+ return {data,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
+  freshStudy,hasMap,trackDirection,trackSaved,studyKey,dataWasConcert,baseline,audioMode,chordError,
+  shapes:$('shapes').checked,status:$('status').textContent}
+}
+function restoreResult(r){
+ ;({data,events,curve,bends,slides,vib,vibratos,harmony,views,history,analysisOffset,
+   freshStudy,hasMap,trackDirection,trackSaved,studyKey,dataWasConcert,baseline,audioMode,chordError}=r)
+ $('reuse').checked=r.trackSaved;$('shapes').checked=r.shapes;$('status').textContent=r.status
+ $('chordExport').disabled=!harmony.length
+ indexShots(data.map(d=>d.slice()),dataWasConcert)
+ displayPattern(r.pattern);layoutTab();editing=false;dirty=true;idx=-1
+}
+function trackingControls(){
+ const available=hasMap||dataWasConcert
+ $('storeTrack').disabled=!available||showingPrevious
+ $('reuse').disabled=!available||showingPrevious||trackDirection!==$('direction').selectedIndex||trackDirection===2
+ if($('reuse').disabled)$('reuse').checked=false
+}
+$('direction').onchange=trackingControls
+function syncCompare(){
+ trackingControls()
+ $('compare').hidden=!previousResult
+ $('compare').textContent=showingPrevious?'Previous · show new':'New · show previous'
+ $('compare').classList.toggle('on',showingPrevious)
+ for(const id of ['edit','undo','shapes','addPin','store','apply','isolate','run','update'])$(id).disabled=showingPrevious
+ $('revert').disabled=showingPrevious||!baseline
+}
+$('compare').onclick=()=>{
+ if(busy||separating||!previousResult)return
+ const current=captureResult()
+ restoreResult(previousResult);previousResult=current
+ showingPrevious=!showingPrevious;syncCompare()
 }
 const db=new Promise((yes,no)=>{
  const r=indexedDB.open('solo-private-v1',1)
@@ -1973,23 +2047,26 @@ $('pack').onchange=guard(async e=>{
  await transaction(['pack'],true,s=>s('pack').put(file,'studies'))
  message('Study 1 and Study 2 are ready.')
 })
-async function saveStudy(){
+async function saveStudy(copy=false){
  if(!blob||!data.length||busy||separating)throw Error('Load a study and finish analysis first.')
  let name=demo?'Study '+(second?'2':'1'):blob.name||'Video'
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
- const meta={name,key:studyKey,updated:Date.now()}
- const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
- await transaction(['studies','index'],true,s=>{s('studies').put(state,studyKey);s('index').put(meta,studyKey)})
+ const key=copy?crypto.randomUUID():studyKey
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.2',tracking:copy||trackSaved}
+ const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
+ await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
- await listStudies();message('Saved on this device · '+name)
+ if(copy){trackSaved=true;$('reuse').checked=true;trackingControls()}
+ await listStudies();message((copy?'Tracking saved as a separate study · ':'Saved on this device · ')+name)
 }
-$('store').onclick=guard(saveStudy)
+$('store').onclick=guard(()=>saveStudy())
+$('storeTrack').onclick=guard(()=>saveStudy(true))
 async function listStudies(){
  let all=await transaction(['index'],false,s=>s('index').getAll())
  $('recent').replaceChildren()
  for(let item of all.sort((a,b)=>b.updated-a.updated)){
   let row=document.createElement('div'),open=document.createElement('button'),del=document.createElement('button')
-  row.className='row';open.textContent=item.name+' · '+new Date(item.updated).toLocaleString();del.textContent='Remove'
+  row.className='row';open.textContent=item.name+(item.version?' · v'+item.version+(item.tracking?' · Tracking':item.fresh?' reanalysed':''):' · Legacy')+' · '+new Date(item.updated).toLocaleString();del.textContent='Remove'
   open.onclick=guard(async()=>{
    if(busy||separating)return
    const state=await get('studies',item.key);if(!state)return
@@ -2149,7 +2226,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.1')return message('SOLO 25.1 is current.')
+ if(live.version==='25.2')return message('SOLO 25.2 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
