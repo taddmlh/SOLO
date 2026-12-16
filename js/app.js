@@ -1,3 +1,4 @@
+import {angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
 import {calibrateMotion,followWrist,wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
 import {ringingGrip,bridgePitch,mapGrip,slideRegister,keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
@@ -556,9 +557,9 @@ function shotStatus(d,t){
  let i=shotAt[Math.floor(t/.03+1e-7)]??0
  if(!views[i])return
  
- $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?'Wide neck':views[i][1])
+ $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?.angled?'Angled neck':d?.[15]?'Wide neck':views[i][1])
  let m=d?.[11]
- $('refConfidence').textContent=d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refConfidence').textContent=d?.[15]?.angled?'Fret wires · approximate':d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
  $('refAudio').textContent=audioMode
 }
 // Detect gradual transitions by comparing both ends of a sliding window.
@@ -859,12 +860,12 @@ async function analyse(blob,calibrate=false,stem=null){
  }
  shots.push(shot)
  hands.push(fit)
- const raw=fit?.fit>=145?null:wideNeck(pixels,dir)
+ const raw=fit?.fit>=145?null:angled(pixels,dir)??wideNeck(pixels,dir)
  // A single false wrist must never seed a long motion track.
  const priorWide=rough.at(-1)
  const continuous=!cut&&shots.at(-2)===shot
  const confirmed=continuous&&raw?.arm&&prevRaw?.arm&&Math.abs(raw.hand-prevRaw.hand)<30&&Math.abs(raw.m-prevRaw.m)<.15
- const nextWide=continuous&&priorWide?.confirmed&&!(fit?.fit>=145)?followWrist(prevPixels,pixels,priorWide,raw,dir):raw
+ const nextWide=!raw?.angled&&continuous&&priorWide?.confirmed&&!(fit?.fit>=145)?followWrist(prevPixels,pixels,priorWide,raw,dir):raw
  if(nextWide?.arm)nextWide.confirmed=!!(confirmed||nextWide.age)
  rough.push(nextWide)
  prevRaw=raw
@@ -990,6 +991,7 @@ async function analyse(blob,calibrate=false,stem=null){
  if(full)frames.forEach((f,i)=>{if(f.sustain)rows[i][13]=f.sustain})
  for(let i=0;i<rows.length;i++){
   rows[i][14]=lines(frames[i][3],offset)
+  if(rows[i][15]?.angled)rows[i][16]=upperLines(frames[i][4]?.length?frames[i][4]:frames[i][3],offset)
   if(stem)rows[i][13]='stem'
  }
  return resolveBassConflicts(rows,frames,offset)
@@ -1229,6 +1231,7 @@ function group(){
  if($('shapes').checked)constrainWide(ms,data,strings)
  detect(ms);events=[]
  if($('shapes').checked)joinStops(ms,data,i=>bends.some(b=>i*.03>=b[0]&&i*.03<b[1])||slides.some(s=>i*.03>=s.t&&i*.03<s.end))
+ const recovered=$('shapes').checked?recoverRun(ms,data):new Set()
  // Preserve separate attacks when the strict detector reacquires the
  // same note after a sustained drop in level and a fresh rise.
  function reattack(j){
@@ -1260,7 +1263,7 @@ function group(){
  })
  if(!plausible)ok=false
  }
- events.push({t:start*.03,end:k*.03,m:ok?m:0,s:-1,f:-1,z,lo,hi,rejected:!ok&&!!m});start=k
+ events.push({t:start*.03,end:k*.03,m:ok?m:0,s:-1,f:-1,z,lo,hi,recovered:ok&&recovered.has(start),rejected:!ok&&!!m});start=k
  }
  i=j}
  infer()
@@ -1561,6 +1564,14 @@ function drawOverlay(t){
   const X=x=>flip?599-x:x
   oc.save();oc.lineWidth=2;oc.strokeStyle='#8df6ce'
   oc.beginPath();oc.moveTo(X(heel),heel*m+c);oc.lineTo(X(tip),tip*m+c);oc.stroke()
+  if(d[15].angled){
+   oc.save();oc.strokeStyle='rgba(141,246,206,.75)';oc.lineWidth=1
+   for(const x of d[15].wires){
+    const u=x+d[15].lean*width
+    oc.beginPath();oc.moveTo(X(x),m*x+c-width/2);oc.lineTo(X(u),m*u+c+width/2);oc.stroke()
+   }
+   oc.restore()
+  }
   const arm=d[15].arm
   const cy=hand*m+c+(arm?width*.7:0)
   if(arm){
@@ -1569,7 +1580,7 @@ function drawOverlay(t){
    oc.lineTo(X(wrist),wrist*m+c+4*width);oc.stroke();oc.setLineDash([])
   }
   oc.beginPath();oc.arc(X(hand),cy,width*1.45,0,Math.PI*2);oc.stroke()
-  if(!d[15].age&&!d[15].zoom){oc.fillStyle='#ffbf77';oc.fillRect(X(nut)-1,nut*m+c-width,3,2*width)}
+  if(!d[15].angled&&!d[15].age&&!d[15].zoom){oc.fillStyle='#ffbf77';oc.fillRect(X(nut)-1,nut*m+c-width,3,2*width)}
   oc.restore();return
  }
  if(!geo||d[4]==null)return
@@ -1754,7 +1765,7 @@ function draw(e,n,amt=0,t=0){
  const foundation=e?.map??preview?.map??(n?.map&&n.t-t<=.8&&
   n.map.label===chordAt(t)?.label?n.map:null)
  const guessed=e?.window!=null&&(lo==null||e.priorFret!=null)
- const between=!e?.m&&lo==null&&d?.[15]
+ const between=lo==null&&!guessed&&d?.[15]
  if(between){lo=between.index;hi=lo+3}
  if(guessed){lo=e.window;hi=lo+3}
  const ahead=lo==null&&preview?.window!=null
@@ -1764,7 +1775,7 @@ function draw(e,n,amt=0,t=0){
  ctx.fillStyle='rgba(87,220,201,.16)';ctx.fillRect(50+66*lo,39,66,235);ctx.fillStyle='#69cdbc';ctx.fillRect(50+66*lo,274,(hi-lo+1)*66,4)
  }
  paintCells(d,(s,f,colour)=>{ctx.fillStyle=colour;ctx.fillRect(52+66*f,38+s*40,60,36)})
- $('scope').textContent=lo!=null?(ahead?'Up next':between?'Wide estimate':guessed?(e.wideIndex!=null?'Wide estimate':e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
+ $('scope').textContent=lo!=null?(ahead?'Up next':between?.angled?'Angled estimate':between?'Wide estimate':guessed?(d?.[15]?.angled?'Angled estimate':e.wideIndex!=null?'Wide estimate':e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
  if(n&&lo!=null&&(n.f<lo||n.f>hi)&&!slide)n=null
  ctx.textAlign='center';ctx.font='21px system-ui'
  for(let f=0;f<=22;f++){let x=82+f*66;ctx.fillStyle='#b3bbc5';ctx.fillText(f,x,26);ctx.fillStyle=f?'#807773':'#eee1c7';ctx.fillRect(x+31,39,f?3:7,235)
@@ -1804,10 +1815,10 @@ function draw(e,n,amt=0,t=0){
  $('info').textContent=e?.fixed?'Manual correction':d?.[11]==='fade'?'Holding through transition':d?.[11]==='wide'?'Wide view + phrase estimate':d?.[11]==='inferred'?'Estimated from phrase':d?.[11]==='review'?'From reviewed close-up':d?.[10]?'Lead harmonic tracked':e?.rejected?'No supported position':d?.[11]==='early'?'Using first close-up':d?.[11]==='held'?'Using last tracked position':lo!=null?(cell(d,e?.s,e?.f)>=28?'Finger coverage detected':cell(d,e?.s,e?.f)<-18?'Looks exposed · check note':'Finger coverage unclear'):'Audio estimate'
  $('up').textContent=n?'Next  ○  '+name(n.m)+' · '+(n.s+1)+' / '+n.f:''
  $('guess').textContent=e?.m?(e.f?((!e.fixed&&lo!=null&&!slide?['Index','Middle','Ring','Little'][e.f-lo]:null)||e.finger)+' finger suggested':'Open string'):''
- const description=[e?.arp?e.arp.label+' arpeggio':e?.shape,e?.triplet?'Triplet '+(e.triplet.slot+1)+'/3':''].filter(Boolean).join(' · ')
+ const description=[e?.recovered?'Treble recovery':'',e?.arp?e.arp.label+' arpeggio':e?.shape,e?.triplet?'Triplet '+(e.triplet.slot+1)+'/3':''].filter(Boolean).join(' · ')
  $('alternative').style.color=e?.triplet?tripletInk:e?.arp?arpInk:'#ffbf77'
  $('alternative').textContent=description?description+' · estimate':e?.alt||''
- if(between)$('info').textContent='Hand visible · no confirmed attack'
+ if(between&&!e?.m)$('info').textContent='Hand visible · no confirmed attack'
  if(guessed){
  const grip=e.context?.best
  const fits=grip&&lo<=grip.lo&&hi>=grip.hi
@@ -1835,20 +1846,21 @@ function reference(e,t){
  $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(d,t)
  const lower=e?.originalMidi||d?.[15]&&e?.m===d[0]-12
- if(lower)$('refTrace').textContent='Lower octave · inferred'
+ if(e?.recovered)$('refTrace').textContent='Treble over bass · inferred'
+ else if(lower)$('refTrace').textContent='Lower octave · inferred'
  $('refHand').textContent=$('scope').textContent
  $('refScale').textContent=pattern&&e?.m?names[pattern.root]+' '+(pattern.quality||'minor pent.')+' · '+(pattern.pcs.includes(e.m%12)?'Yes':'No'):'—'
  let agree=0,total=0,partials=0
  if(e?.m){
  for(let k=Math.round(e.t/.03);k<Math.round(e.end/.03);k++){
  let r=data[k];total++
- if(lower&&r?.[14]?.some(p=>p[0]===e.m))partials++
+ if(e.recovered?r?.[16]?.some(p=>p[0]===e.m&&p[2]>0):lower&&r?.[14]?.some(p=>p[0]===e.m))partials++
  if(!r?.[0]||!r[3])continue
  let pitch=69+12*Math.log2(r[3]/440)-analysisOffset
  if(Math.abs(pitch-e.m-(e.fixed?0:curve[k]||0))<=.75)agree++
  }
  }
- $('refSupport').textContent=lower&&total?'Direct '+agree+'/'+total+' · peak '+partials+'/'+total:total?Math.round(100*agree/total)+'% · '+agree+'/'+total:'—'
+ $('refSupport').textContent=(lower||e?.recovered)&&total?'Direct '+agree+'/'+total+' · peak '+partials+'/'+total:total?Math.round(100*agree/total)+'% · '+agree+'/'+total:'—'
 }
 let analysisOffset=0
 let lastRange='',lastBend=0,lastTech=null;function tick(){
@@ -1892,7 +1904,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.0',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.1',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2100,7 +2112,7 @@ $('apply').onclick=guard(async()=>{
  let gate=0
  for(let k=0;k<s.length;k+=360){
   const frame=spectral(s,k,+$('cut').value)
-  gate=Math.max(gate,frame[1]);frames.push([frame[0],frame[1],lines(frame[3],analysisOffset)])
+  gate=Math.max(gate,frame[1]);frames.push([frame[0],frame[1],lines(frame[3],analysisOffset),data[Math.round((a+k/12000)/.03)]?.[15]?.angled?upperLines(frame[3],analysisOffset):null])
   if(frames.length%60===0){progress('Analysing guitar · '+Math.round(k/s.length*100)+'%');await new Promise(r=>setTimeout(r,0))}
  }
  if(!gate)throw Error('No guitar audio detected. Check the isolated track.')
@@ -2108,10 +2120,10 @@ $('apply').onclick=guard(async()=>{
  const updated=data.map(r=>r.slice())
  let voiced=0
  for(let i=Math.ceil(a/.03);i<updated.length&&i*.03<b;i++){
-  const [f,level,evidence]=frames[Math.min(frames.length-1,Math.round((i*.03-a)/.03))]||[0,0]
+  const [f,level,evidence,upper]=frames[Math.min(frames.length-1,Math.round((i*.03-a)/.03))]||[0,0]
   const d=updated[i],m=level>gate&&f?Math.round(69+12*Math.log2(f/440)-analysisOffset):0
   if(m)voiced++
-  d[0]=m;d[3]=m?f:0;d[13]='stem';d[14]=evidence
+  d[0]=m;d[3]=m?f:0;d[13]='stem';d[14]=evidence;d[16]=upper
  }
  if(!voiced)throw Error('No lead detected in this phrase. Try a wider selection.')
  progress('Updating tablature…')
@@ -2137,7 +2149,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.0')return message('SOLO 25.0 is current.')
+ if(live.version==='25.1')return message('SOLO 25.1 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
