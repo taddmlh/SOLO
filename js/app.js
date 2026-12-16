@@ -347,7 +347,22 @@ function originalSamples(){
  for(let i=0;i<s.length;i++)s[i]=((b.charCodeAt(2*i)|b.charCodeAt(2*i+1)<<8)<<16>>16)/32768
  return s
 }
-let dataWasConcert=false,concertMatch=false
+// Match the reviewed camera sequence independently of optional prepared audio.
+// Never infer a camera timeline from a filename, duration or soundtrack alone.
+async function matchesReviewedVideo(file){
+ if(file.size!==158330317)return false
+ try{
+  const sections=[]
+  for(let i=1;i<12;i++){
+   const start=Math.floor(file.size*i/12)
+   sections.push(file.slice(start,start+4096))
+  }
+  const bytes=await new Blob(sections).arrayBuffer()
+  const digest=await crypto.subtle.digest('SHA-256',bytes)
+  return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')==='76f9594131a87fe6dbc5530720847bac0abd9082f6186dd2f04618dd30cdf753'
+ }catch{return false}
+}
+let dataWasConcert=false,concertMatch=false,reviewedVideo=false
 async function readSamples(file,calibrate=false){
  concertMatch=demo&&second
  if(demo&&!second)return originalSamples()
@@ -355,7 +370,7 @@ async function readSamples(file,calibrate=false){
  let track
  try{
  track=await audioTrack(file)
- if(concertData&&track.payload.size===1728033&&await fingerprint(track.payload)==='1728033-4020736019-4059144315'){
+ if(reviewedVideo&&concertData&&track.payload.size===1728033&&await fingerprint(track.payload)==='1728033-4020736019-4059144315'){
  concertMatch=true
  if(calibrate)$('tune').value=0
  }
@@ -720,7 +735,15 @@ function planPositions(hands,shots){
  return {track,mode}
 }
 
-// Reviewed inlay positions, in video seconds, only for the matching concert audio.
+// Keep the live pitch and expression trace. Only supply hand and camera data.
+function applyReviewedPositions(rows){
+ for(let i=0;i<rows.length;i++){
+  const d=rows[i], [lo,mode]=concertPlan(i*.03)
+  d[2]=lo+1.5;d[4]=lo;d[5]=lo+3;d[6]=false
+  d[7]=d[8]=d[9]=d[12]=null;d[11]=mode
+ }
+}
+// Reviewed inlay positions, in video seconds, for the matched recording.
 const concertViews=[[14.55,21.75,10],[25.8,27.9,10],[32.1,33.9,10],[37.5,41.4,10],[54.15,56.85,10],[57,57.6,13],[57.75,58.65,15],[60.75,64.65,15],[89.1,90.45,10],[95.25,96,14],[96,97.5,15]]
 function concertPlan(t){
  let fret=concertViews[0][2],kind='early'
@@ -819,7 +842,7 @@ async function analyse(blob,calibrate=false,stem=null){
 
  let hands=[],shots=[],scenes=[],shot=0
  let dir=$('direction').selectedIndex,can=document.createElement('canvas');can.width=600;can.height=450;let g=can.getContext('2d',{willReadFrequently:true})
- if(dir!==2&&!(demo&&second))for(let t=.05;t<v.duration-.01;t+=.15){
+ if(dir!==2&&!reviewedVideo&&!(demo&&second))for(let t=.05;t<v.duration-.01;t+=.15){
  await new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('Video seek timed out')),5000);v.onseeked=()=>{clearTimeout(timer);resolve()};v.currentTime=t;if(!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<.01)v.onseeked()})
  g.drawImage(v,0,0,600,450)
  let pixels=g.getImageData(0,0,600,450).data,scene=signature(pixels)
@@ -868,7 +891,7 @@ async function analyse(blob,calibrate=false,stem=null){
  // partial series, a contiguous octave neighbour and a stable hand window.
  let pitchOf=f=>f?Math.round(69+12*Math.log2(f/440)-offset):0
  if(concertMatch&&dir!==2){
- if(!stem)return concertAnalysis(offset)
+ if(!stem&&concertData)return concertAnalysis(offset)
  return frames.map(([f,p],i)=>{
  let [lo,mode]=concertPlan(i*.03)
  return [p>threshold?pitchOf(f):0,p,lo+1.5,f,lo,lo+3,false,null,null,null,false,mode]
@@ -1346,7 +1369,8 @@ async function load(file,re=false,prime=true,saved=null){
  await prepareMedia(url,prime)
  if(generation!==token)return
  $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
- $('status').textContent=demo&&!re?'Loading fretboard…':'Locating close-ups…'
+ reviewedVideo=demo?second:await matchesReviewedVideo(blob)
+ $('status').textContent=reviewedVideo?'Matching reviewed positions…':demo&&!re?'Loading fretboard…':'Locating close-ups…'
  if(saved){
  data=saved.data;views=saved.views;audioMode=saved.audioMode
  $('tune').value=saved.tune;$('direction').selectedIndex=saved.dir;$('cut').value=saved.cut;$('band').selectedIndex=saved.band
@@ -1359,13 +1383,22 @@ async function load(file,re=false,prime=true,saved=null){
   }catch{chordError=true}
  }
  $('chordExport').disabled=!harmony.length
+ const restorePositions=reviewedVideo&&$('direction').selectedIndex!==2&&!data.some(r=>r[11]==='review')
+ if(restorePositions){
+  applyReviewedPositions(data)
+  if(saved?.baseline?.data){
+   applyReviewedPositions(saved.baseline.data)
+   indexShots(saved.baseline.data,true)
+   fillGaps(saved.baseline.data,true)
+  }
+ }
  dataWasConcert=data.some(r=>r[11]==='review')
- indexShots(saved?data.map(d=>d.slice()):data,dataWasConcert)
- if(!saved)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
+ indexShots(saved&&!restorePositions?data.map(d=>d.slice()):data,dataWasConcert)
+ if(!saved||restorePositions)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
  for(let i=1;i<data.length;i++)if(data[i][11]==='fade'&&data[i-1][4]!=null){
  for(let k of [2,4,5])data[i][k]=data[i-1][k]
  }
- audioMode=saved?saved.audioMode:stem?'Guitar stem':dataWasConcert?'Stereo · prepared':demo&&!re?'Solo · prepared':audioMode
+ audioMode=saved?saved.audioMode:stem?'Guitar stem':dataWasConcert&&!restorePositions?'Stereo · prepared':demo&&!re?'Solo · prepared':audioMode
  $('showmap').disabled=!!data.some(d=>d[11]==='review')
  $('showmap').parentElement.style.display=$('showmap').disabled?'none':''
  analysisOffset=Number($('tune').value)/100
@@ -1658,7 +1691,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord\n'+events.filter(e=>e.m).map(e=>[e.t.toFixed(3),e.end.toFixed(3),name(e.m),e.s+1,e.f,e.finger,!!e.fixed,e.id,'24.3',chordName(chordAt(e.t))].join(',')).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord\n'+events.filter(e=>e.m).map(e=>[e.t.toFixed(3),e.end.toFixed(3),name(e.m),e.s+1,e.f,e.finger,!!e.fixed,e.id,'24.4',chordName(chordAt(e.t))].join(',')).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('scaleDots').onchange=()=>dirty=true
@@ -1880,7 +1913,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.3')return message('SOLO 24.3 is current.')
+ if(live.version==='24.4')return message('SOLO 24.4 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
