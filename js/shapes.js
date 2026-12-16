@@ -83,9 +83,9 @@ export function grips(notes,lo=0,hi=22){
  return out
 }
 export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
- for(const e of seq){
+ for(const [idx,e] of seq.entries()){
   e.extra=[];e.shape='';e.grips=[];e.phrase=null;e.window=null
-  e.context=null
+  e.context=null;e.moving=expressive(e)
   if(e.lo===0&&e.hi===22&&!e.fixed){
    e.context=contextFor(e,rows,chordAt,pins,scale)
    const wide=rows[Math.round(e.t/.03)]?.[15]
@@ -108,7 +108,13 @@ export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
       !open.some(o=>e.m-o>=grip.lo&&e.m-o<=grip.lo+3)){
     const frames=rows.slice(Math.round(e.t/.03),Math.round(e.end/.03))
     const support=m=>frames.filter(d=>d[14]?.some(p=>p[0]===m)).length
-    if(support(e.m-12)>=Math.max(2,frames.length*.45)&&support(e.m-12)>support(e.m)){
+    // An upper partial may dominate a passing tone within a held shape.
+    const prev=seq[idx-1]
+    const passing=scaleTone&&prev?.context?.label===e.context.label&&prev.originalMidi&&
+      e.t-prev.end<.18&&Math.abs(prev.m-(e.m-12))<=2&&
+      grip.placed.some(p=>p.m===prev.m&&e.m-12-open[p.s]>=grip.lo&&e.m-12-open[p.s]<=grip.lo+3)
+    if(support(e.m-12)>=2&&(passing&&support(e.m-12)>=frames.length*.3||
+       support(e.m-12)>=frames.length*.45&&support(e.m-12)>support(e.m))){
      e.originalMidi=e.m;e.m-=12
     }
    }
@@ -193,9 +199,13 @@ function planWindows(seq,rows){
    }
    if(e.anchor&&e.wideIndex==null&&e.z==null&&hint===e.anchor.fret)
     cost+=.85*e.anchor.weight*Math.max(0,Math.abs(k-hint)-1)
+   const hold=e.anchor?.hold&&!e.fixed&&!e.moving&&e.wideIndex==null&&e.z==null
+   if(hold)cost+=e.anchor.weight*Math.min(7,Math.abs(k-e.anchor.fret)*1.35)
    let prev=null,best=Infinity
-   if(gap<2)for(const p of path[i-1]){
-    const v=p.cost+Math.min(12,1.08*Math.abs(p.k-k)+(p.k===k?0:1.2))/(1+gap*3)
+   if(gap<2||hold&&i)for(const p of path[i-1]){
+    const change=e.moving||seq[i-1].moving||e.fixed||e.grips.some(g=>g.placed.length>=3)
+    const v=p.cost+Math.min(15,1.08*Math.abs(p.k-k)+(p.k===k?0:1.2))*
+      (change?.65:hold?1.6:1)/(1+gap*(hold?.35:3))
     if(v<best){prev=p;best=v}
    }
    return {k,cost:cost+(prev?best:0),prev}
@@ -292,7 +302,7 @@ function contextFor(e,rows,chordAt,pins,scale){
   }
  }
  const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)]
- const near=pinned?.fret??rows[center]?.[15]?.index??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??e.anchor?.fret??null)
+ const near=pinned?.fret??rows[center]?.[15]?.index??(e.anchor?.hold?e.anchor.fret:null)??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??e.anchor?.fret??null)
  const tones=[...counts].filter(([,n])=>n>=5).sort((a,b)=>b[1]-a[1]).slice(0,7)
  if(new Set(tones.map(([m])=>m%12)).size<3)return {near}
  // Score every compact inversion on adjacent strings. Do not insert its
@@ -362,4 +372,56 @@ export function slideRegister(slide,a,b,rows,chord){
  if(![a,b].every(e=>evidence.filter(r=>r[14]?.some(p=>p[0]===e.m-12)).length>=2))return false
  for(const e of [a,b]){e.originalMidi=e.m;e.m-=12}
  return true
+}
+
+// Select a playable backing grip for display only. Never add its notes
+// to the transcription. Avoid guessing an inversion from a lone pitch.
+export function mapGrip(seq,i,chordAt){
+ const e=seq[i],lo=e.window??e.lo
+ if(!lo||!e.f||e.f<lo||e.f>lo+3)return null
+ const chord=chordAt(e.t),label=chord?.label
+ if(!label)return null
+ const local=seq.slice(Math.max(0,i-5),i+6).filter(n=>n.t>=chord.start&&n.t<chord.end&&
+  Math.abs(e.t-n.t)<1.8&&n.f>=lo&&n.f<=lo+3)
+ const played=local.flatMap(n=>[n,...n.extra])
+ const grip=e.context?.best
+ const options=chordForms(label).filter(g=>g.placed.every(p=>p.f>=lo&&p.f<=lo+3))
+ if(grip&&grip.lo>=lo&&grip.hi<=lo+3)options.push(grip)
+ let best=null,score=0
+ for(const g of options){
+  const matches=notes=>g.placed.filter(p=>notes.some(n=>n.f===p.f&&n.s===p.s)).length
+  const heard=matches(played),pooled=matches(grip?.placed||[])
+  if(heard<2&&pooled<3)continue
+  const value=heard+pooled*.55+(g.form? .15:0)
+  if(value>score){score=value;best={label,form:g.form,placed:g.placed,lo}}
+ }
+ return best
+}
+
+// A picked chord can ring across successive attacks. Prefer a compact
+// inversion on separate strings if a neighbouring shape supports it.
+export function ringingGrip(seq,i){
+ const part=seq.slice(i,i+3),a=part[0],label=a.context?.label
+ if(!label||part.length!==3||part[2].t-a.t>1.65||
+    part.some(e=>e.context?.label!==label||e.fixed||e.moving||e.lo||e.wideIndex!=null)||
+    !part.every(e=>dictionary.get(label)?.includes(e.m%12))||
+    new Set(part.map(e=>e.m)).size!==3)return
+ const grip=a.context.best.placed
+ return grips(part.map(e=>e.m),1,22).find(g=>g.placed.slice(1).every(p=>
+  grip.some(q=>q.f===p.f&&q.s===p.s))&&g.placed[0].s===g.placed[1].s+1)
+}
+
+// A solitary jump and immediate return is weak evidence of a shift.
+// Retain the higher octave unless the lower tone was also measured.
+export function bridgePitch(a,e,b,rows){
+ if(!a?.f||!b?.f||!e.f||e.fixed||e.moving||e.lo||e.originalMidi||e.shape||
+    e.wideIndex!=null||a.moving||b.moving||e.t-a.end>.32||b.t-e.end>.32||
+    Math.abs(a.f-b.f)>3||e.f-Math.max(a.f,b.f)<5)return
+ const near=f=>f>0&&f<=22&&Math.max(a.f,b.f,f)-Math.min(a.f,b.f,f)<=3
+ if(open.some(o=>near(e.m-o)))return
+ const frames=rows.slice(Math.round(e.t/.03),Math.round(e.end/.03))
+ const lower=frames.filter(d=>d[14]?.some(p=>p[0]===e.m-12))
+ if(lower.length<Math.max(2,.3*frames.length))return
+ return open.map((o,s)=>({s,f:e.m-12-o})).filter(p=>near(p.f))
+  .sort((x,y)=>Math.abs(x.s-a.s)+Math.abs(x.s-b.s)-Math.abs(y.s-a.s)-Math.abs(y.s-b.s))[0]
 }

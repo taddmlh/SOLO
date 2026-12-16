@@ -15,7 +15,13 @@ export function anchorTrack(rows){
   const best=[a,b].filter(Boolean).sort((x,y)=>Math.abs(i-x.i)/(x.close?2:1)-Math.abs(i-y.i)/(y.close?2:1))[0]
   const agrees=a&&b&&Math.abs(a.fret-b.fret)<=2
   const age=best?Math.abs(i-best.i)*.03:Infinity
-  result[i]=best&&age<=(agrees?12:best.close?8:5)?{fret:best.fret,age,weight:agrees?1:1/(1+age*.33)}:null
+  const gap=a&&b&&b.i>a.i
+  // Use the same position throughout a bracketed gap. Changes of
+  // position are resolved by the sequence planner, never interpolated.
+  const hold=gap&&agrees
+  const fret=hold?(a.close||!b.close?a.fret:b.fret):best?.fret
+  result[i]=best&&(hold||age<=(best.close?8:5))?
+   {fret,age,hold,weight:hold?Math.max(.35,1-age/30):1/(1+age*.33)}:null
  }
  return result
 }

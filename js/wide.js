@@ -179,3 +179,118 @@ function wristAxis(px,flip,tip,Y,width){
  }
  return winner
 }
+
+// Track textured patches on both sides of the palm independently.
+// Estimate camera motion from the guitar, then measure residual palm
+// motion along the strings. Keep only the previous video sample.
+function matchPatch(a,b,x,y,flip){
+ x=Math.round(x);y=Math.round(y)
+ const at=(x,y)=>4*(600*y+(flip?599-x:x))
+ if(x<14||y<14||x>585||y>435)return
+ const ref=[]
+ let low=255,high=0
+ for(let v=-12;v<=12;v+=3)for(let u=-12;u<=12;u+=3){
+  const p=at(x+u,y+v),l=a[p]+a[p+1]
+  ref.push(l);low=Math.min(low,l);high=Math.max(high,l)
+ }
+ if(high-low<75)return
+ let best=Infinity,dx=0,dy=0
+ function search(cx,cy,r,step){
+  for(let j=cy-r;j<=cy+r;j+=step)for(let i=cx-r;i<=cx+r;i+=step){
+   if(x+i<13||x+i>586||y+j<13||y+j>436)continue
+   let error=.85*(i*i+j*j),k=0
+   for(let v=-12;v<=12&&error<best;v+=3)for(let u=-12;u<=12;u+=3){
+    const p=at(x+i+u,y+j+v)
+    error+=Math.abs(b[p]+b[p+1]-ref[k++])
+   }
+   if(error<best){best=error;dx=i;dy=j}
+  }
+ }
+ search(0,0,24,3);search(dx,dy,2,1)
+ if(best<81*54)return {dx,dy}
+}
+export function followWrist(prev,px,w,raw,flip){
+ if(!w?.arm||!prev||w.small||(w.age||0)>=40)return raw
+ const {m,c,hand:x,width}=w,y=m*x+c
+ const palm=matchPatch(prev,px,x,y+width*.68,flip)
+ if(!palm)return raw
+ const links=[]
+ for(const mult of [-6,-4,4,6,8]){
+  const u=Math.round(width*mult)
+  const p=matchPatch(prev,px,x+u,y+m*u,flip)
+  if(p)links.push({u,...p})
+ }
+ const fits=[]
+ for(const l of links)for(const r of links){
+  if(l.u>=0||r.u<=0)continue
+  const sx=(r.dx-l.dx)/(r.u-l.u),sy=(r.dy-l.dy)/(r.u-l.u)
+  if(Math.abs(sx)>.12||Math.abs(sy)>.14)continue
+  const dx=l.dx-l.u*sx,dy=l.dy-l.u*sy
+  const error=Math.abs(palm.dy-dy-(m+sy)*(palm.dx-dx))
+  if(error>width*.7)continue
+  const count=links.filter(p=>Math.hypot(p.dx-dx-p.u*sx,p.dy-dy-p.u*sy)<3).length
+  fits.push({dx,dy,sx,sy,score:count-.1*error})
+ }
+ if(!fits.length&&links.length>=2){
+  const aligned=links.filter(p=>Math.hypot(p.dx-palm.dx,p.dy-palm.dy)<6)
+  if(aligned.length>=2)fits.push({...palm,sx:0,sy:0})
+ }
+ if(!fits.length)return raw
+ const {dx,dy,sx,sy}=fits.sort((a,b)=>b.score-a.score)[0]
+ const move=u=>u+dx+(u-x)*sx
+ let hand=x+palm.dx,heel=move(w.heel),nut=move(w.nut),tip=move(w.tip)
+ const slope=(m+sy)/(1+sx),size=width*(1+sx)
+ if(raw?.arm&&Math.abs(raw.hand-hand)<size*1.8)hand=.65*hand+.35*raw.hand
+ const intercept=y+dy-slope*(x+dx)
+ // Reject drift onto sleeves or stationary background.
+ let wood=0
+ for(let j=-6;j<=7;j++){
+  const u=Math.round(hand+j*size)
+  if(u<0||u>=600||Math.abs(j)<2)continue
+  for(const offset of [-.4,0,.4]){
+   const v=Math.round(u*slope+intercept+offset*size)
+   const p=4*(v*600+(flip?599-u:u))
+   if(px[p]>50&&px[p]>1.2*px[p+1]&&px[p]>1.32*px[p+2]){wood++;break}
+  }
+ }
+ if(wood<4||hand<heel||hand>nut||size<6||size>40)return raw
+ const index=Math.max(1,Math.min(19,Math.round(-12*Math.log2(1-.72*(nut-hand)/(nut-heel))-1)))
+ const travel=(palm.dx-dx)/size
+ if(raw?.arm&&Math.abs(raw.hand-hand)<width*1.5&&Math.abs(raw.m-slope)<.16)
+  return {...raw,travel}
+ return {...w,hand,heel,nut,tip,index,width:size,m:slope,c:intercept,age:(w.age||0)+1,arm:{...w.arm,x:hand},travel}
+}
+
+// A shrinking visible neck can masquerade as a run towards the nut.
+// Calibrate from multiple complete views. Only carry the calibration
+// through a zoom while wrist and neck motion remain consistent.
+export function calibrateMotion(raw,shots,mixed){
+ let last=-1,lock=null,run=[],travel=0
+ return raw.map((r,i)=>{
+  if(mixed.has(i)||shots[i]!==shots[i-1]){last=-1;lock=null;run=[];travel=0}
+  if(!r?.arm||mixed.has(i))return r
+  const p=raw[last]
+  if(!p||i-last>5||Math.abs(r.m-p.m)>.2||Math.abs(r.hand-p.hand)>3*r.width||
+    Math.abs((r.m*r.hand+r.c)-(p.m*p.hand+p.c))>3*r.width){
+   lock=null;run=[];travel=0
+  }
+  last=i
+  if(Math.abs(r.travel||0)>.18)travel+=r.travel
+  if(Math.abs(travel)>1.35){
+   if(lock)lock.index=Math.max(1,Math.min(19,lock.index-Math.round(1.35*travel)))
+   run=[];travel=0
+  }
+  if(lock&&i-lock.i<=60&&r.width>lock.width*1.08&&r.index<lock.index-1){
+   return {...r,index:lock.index,zoom:true}
+  }
+  if(!r.age){
+   run.push({i,index:r.index,width:r.width})
+   run=run.filter(a=>i-a.i<=7)
+   if(run.length>=4&&Math.max(...run.map(a=>a.index))-Math.min(...run.map(a=>a.index))<=2){
+    const median=k=>run.map(a=>a[k]).sort((a,b)=>a-b)[run.length>>1]
+    lock={i,width:median('width'),index:median('index')};travel=0
+   }
+  }
+  return r
+ })
+}

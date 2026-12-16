@@ -28,3 +28,24 @@ const audio=Array.from({length:20},()=>Object.assign([],{14:[[66],[69]]}))
 assert.equal(slideRegister({t:.2,end:.3},...pair,audio,'C'),false)
 assert.ok(slideRegister({t:.2,end:.3},...pair,audio,'F♯m'))
 assert.deepEqual(pair.map(e=>e.m),[69,66])
+
+import {mapGrip} from '../js/shapes.js'
+const long=Array.from({length:1300},()=>[])
+for(const i of [0,1299]){long[i][11]='seen';long[i][4]=5}
+assert.equal(anchorTrack(long)[650].hold,true)
+long[1299][4]=14
+assert.equal(anchorTrack(long)[650],null)
+const phrase=[[2,7],[1,7],[1,5],[3,7]].map(([s,f],i)=>({s,f,t:i*.2,window:5,extra:[]}))
+const chord=()=>({start:0,end:2,label:'D'})
+const foundation=mapGrip(phrase,2,chord)
+assert.equal(foundation.form,'A')
+assert.equal(foundation.placed.length,5)
+assert.equal(mapGrip([phrase[0]],0,chord),null)
+console.log('Held position and chord map checks passed')
+import {bridgePitch} from '../js/shapes.js'
+const jump={t:0,end:.12,m:76,f:12}
+const neighbour={t:.12,end:0,f:7,s:1}
+const peaks=Array.from({length:4},()=>Object.assign([],{14:[[64]]}))
+assert.equal(bridgePitch(neighbour,jump,neighbour,peaks).f,5)
+assert.equal(bridgePitch(neighbour,jump,neighbour,[]),undefined)
+assert.equal(bridgePitch(neighbour,{...jump,moving:true},neighbour,peaks),undefined)

@@ -56,3 +56,25 @@ for(const flip of [0,1]){
  assert.ok(track[6].hand>track[0].hand)
 }
 console.log('Moving wrist beats a false near-nut highlight in both orientations')
+
+import {followWrist,calibrateMotion} from '../js/wide.js'
+const zoom=Array.from({length:6},(_,i)=>({...w,arm:{x:427},index:i<4?8:2,width:i<4?12:18}))
+assert.equal(calibrateMotion(zoom,shots,new Set())[5].index,8)
+assert.equal(calibrateMotion(zoom,[0,0,0,0,1,1],new Set())[5].index,2)
+assert.equal(calibrateMotion(zoom,shots,new Set([4]))[5].index,2)
+zoom[4].travel=1.6
+assert.equal(calibrateMotion(zoom,shots,new Set())[4].index,6)
+for(const flip of [0,1]){
+ const a=frame(-.3,flip), b=new Uint8Array(a.length)
+ const raw=wideNeck(a,flip)
+ const wrist={...raw,arm:{x:raw.hand,slope:0}}
+ for(let y=0;y<450;y++)for(let x=0;x<594;x++){
+  const from=(600*y+(flip?599-x:x))*4
+  b.set(a.subarray(from,from+4),from+(flip?-24:24))
+ }
+ const moved=followWrist(a,b,wrist,null,flip)
+ assert.ok(moved&&Math.abs(moved.hand-wrist.hand-6)<=2)
+ assert.equal(moved.index,wrist.index)
+ assert.equal(followWrist(a,new Uint8Array(a.length),wrist,null,flip),null)
+}
+console.log('Motion, zoom, shift and lost wrist checks passed')
