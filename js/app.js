@@ -1,3 +1,4 @@
+import {wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
 import {keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
 import {chords} from './chords.js'
 
@@ -554,9 +555,9 @@ function shotStatus(d,t){
  let i=shotAt[Math.floor(t/.03+1e-7)]??0
  if(!views[i])return
  
- $('refCamera').textContent=(i+1)+' / '+views.length+' · '+views[i][1]
+ $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?'Wide neck':views[i][1])
  let m=d?.[11]
- $('refConfidence').textContent=events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refConfidence').textContent=d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
  $('refAudio').textContent=audioMode
 }
 // Detect gradual transitions by comparing both ends of a sliding window.
@@ -841,7 +842,7 @@ function concertAnalysis(offset){
 async function analyse(blob,calibrate=false,stem=null){
  if((demo&&second||dataWasConcert&&concertData)&&$('direction').selectedIndex!==2&&!stem)return concertAnalysis(+$('tune').value/100)
 
- let hands=[],shots=[],scenes=[],shot=0
+ let hands=[],rough=[],shots=[],scenes=[],shot=0
  let dir=$('direction').selectedIndex,can=document.createElement('canvas');can.width=600;can.height=450;let g=can.getContext('2d',{willReadFrequently:true})
  if(dir!==2&&!reviewedVideo&&!(demo&&second))for(let t=.05;t<v.duration-.01;t+=.15){
  await new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('Video seek timed out')),5000);v.onseeked=()=>{clearTimeout(timer);resolve()};v.currentTime=t;if(!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<.01)v.onseeked()})
@@ -857,6 +858,7 @@ async function analyse(blob,calibrate=false,stem=null){
  }
  shots.push(shot)
  hands.push(fit)
+ rough.push(fit?.fit>=145?null:wideNeck(pixels,dir))
  $('status').textContent='Pass 1 · Shots and frets '+Math.round(t/v.duration*100)+'%'}
  v.onseeked=null
 
@@ -876,6 +878,7 @@ async function analyse(blob,calibrate=false,stem=null){
  i=j;break
  }
  }
+ const wide=stableNecks(rough,shots,mixed),hints=roughHints(rough,wide,shots,mixed)
  const {track,mode}=planPositions(hands,shots)
  views=classify(hands,shots,mode,mixed)
  $('status').textContent='Pass 2 · Hand positions'
@@ -968,7 +971,8 @@ async function analyse(blob,calibrate=false,stem=null){
  if(distance<=4&&score>Math.max(1.7,best)){best=score;m=candidate;f=hz}
  }
  }
- return [m,p,zone==null?null:Math.round(zone*10)/10,f,lo,hi,source==='audio',geo,coverage,A?.motion??null,false,source,['audio','held'].includes(source)&&hands[k]?.fit>=145&&hands[k].D>=5&&hands[k].score>=5&&Number.isFinite(hands[k].index)&&[k-1,k+1].some(n=>shots[n]===shots[k]&&Math.abs(hands[n]?.index-hands[k].index)<1.5)?hands[k].index:null]})
+ return [m,p,zone==null?null:Math.round(zone*10)/10,f,lo,hi,source==='audio',geo,coverage,A?.motion??null,false,source,['audio','held'].includes(source)&&hands[k]?.fit>=145&&hands[k].D>=5&&hands[k].score>=5&&Number.isFinite(hands[k].index)&&[k-1,k+1].some(n=>shots[n]===shots[k]&&Math.abs(hands[n]?.index-hands[k].index)<1.5)?hands[k].index:['audio','held'].includes(source)?hints[k]??null:null,null,null,
+ ['audio','held'].includes(source)&&wide[k]?{...wide[k],flip:dir}:null]})
  if(full)frames.forEach((f,i)=>{if(f.sustain)rows[i][13]=f.sustain})
  for(let i=0;i<rows.length;i++){
   rows[i][14]=lines(frames[i][3],offset)
@@ -1208,6 +1212,7 @@ function group(){
  break
  }
  }
+ if($('shapes').checked)constrainWide(ms,data,strings)
  detect(ms);events=[]
  if($('shapes').checked)joinStops(ms,data,i=>bends.some(b=>i*.03>=b[0]&&i*.03<b[1])||slides.some(s=>i*.03>=s.t&&i*.03<s.end))
  // Preserve separate attacks when the strict detector reacquires the
@@ -1261,7 +1266,7 @@ function infer(){
  const enabled=$('shapes').checked
  for(const e of seq){
   if(e.baseRange)[e.lo,e.hi,e.z]=e.baseRange
-  e.priorFret=null;e.context=null
+  e.priorFret=null;e.context=null;e.wideIndex=null
   if(!enabled||dataWasConcert||e.fixed||!e.lo)continue
   const span=data.slice(Math.round(e.t/.03),Math.round(e.end/.03))
   if(span.length&&span.every(d=>['held','wide','inferred','early'].includes(d[11]))){
@@ -1300,8 +1305,9 @@ function infer(){
  if(!e.fixed&&view.length)cost-=view.reduce((a,b)=>a+b,0)/view.length*.024
  const fit=scoreGrip(e,s,f,data)
  cost+=fit.cost
+ if(e.wideIndex!=null&&f)cost+=5*Math.max(0,e.wideIndex-f,f-e.wideIndex-3)
  if(e.planned!=null&&f)cost+=1.3*Math.max(0,Math.abs(f-e.planned-1.5)-1.5)
- const hint=data[Math.round(e.t/.03)]?.[12]
+ const hint=e.wideIndex??data[Math.round(e.t/.03)]?.[12]
  if(enabled&&zone==null&&hint!=null)cost+=.5*Math.max(0,Math.abs(f-hint-1.5)-1.5)
  let c={s,f,cost,right:0,grip:fit.grip},h=seq[i-1]
  c.left=cost
@@ -1471,6 +1477,15 @@ function drawOverlay(t){
  Object.assign(overlay.style,{width:w+'px',height:h+'px',left:(v.clientWidth-w)/2+'px',top:(v.clientHeight-h)/2+'px'})
  }
  let d=data[Math.floor(t/.03+1e-7)],geo=d?.[7]
+ if(d?.[15]&&!geo){
+  const {heel,nut,hand,tip,m,c,flip,width}=d[15]
+  const X=x=>flip?599-x:x
+  oc.save();oc.lineWidth=2;oc.strokeStyle='#8df6ce'
+  oc.beginPath();oc.moveTo(X(heel),heel*m+c);oc.lineTo(X(tip),tip*m+c);oc.stroke()
+  oc.beginPath();oc.arc(X(hand),hand*m+c,width*1.45,0,Math.PI*2);oc.stroke()
+  oc.fillStyle='#ffbf77';oc.fillRect(X(nut)-1,nut*m+c-width,3,2*width)
+  oc.restore();return
+ }
  if(!geo||d[4]==null)return
  let [F,D,K,Y,S,nut,flip]=geo
  let xAt=f=>wire(F,D,nut,22-f)
@@ -1646,7 +1661,7 @@ function draw(e,n,amt=0,t=0){
  ctx.fillStyle='rgba(87,220,201,.16)';ctx.fillRect(50+66*lo,39,66,235);ctx.fillStyle='#69cdbc';ctx.fillRect(50+66*lo,274,(hi-lo+1)*66,4)
  }
  paintCells(d,(s,f,colour)=>{ctx.fillStyle=colour;ctx.fillRect(52+66*f,38+s*40,60,36)})
- $('scope').textContent=lo!=null?(guessed?(e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
+ $('scope').textContent=lo!=null?(guessed?(e.wideIndex!=null?'Wide estimate':e.shape?'Shape estimate':'Phrase estimate'):d[11]==='fade'?'Fade hold':d[11]==='early'?'First lock':d[11]==='held'?'Held':d[11]==='wide'?'Wide':d[11]==='inferred'?'Inferred':d[11]==='review'?'Reviewed':'Tracked')+' · '+lo+'–'+hi:d?.[6]?'Audio only':'Tracking lost'
  if(n&&lo!=null&&(n.f<lo||n.f>hi)&&!slide)n=null
  ctx.textAlign='center';ctx.font='21px system-ui'
  for(let f=0;f<=22;f++){let x=82+f*66;ctx.fillStyle='#b3bbc5';ctx.fillText(f,x,26);ctx.fillStyle=f?'#807773':'#eee1c7';ctx.fillRect(x+31,39,f?3:7,235)
@@ -1697,7 +1712,7 @@ function reference(e,t){
  $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
  $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(d,t)
- if(e?.originalMidi)$('refTrace').textContent='Lower octave · inferred'
+ if(e?.originalMidi||d?.[15]&&e?.m===d[0]-12)$('refTrace').textContent='Lower octave · inferred'
  $('refHand').textContent=$('scope').textContent
  $('refScale').textContent=pattern&&e?.m?names[pattern.root]+' '+(pattern.quality||'minor pent.')+' · '+(pattern.pcs.includes(e.m%12)?'Yes':'No'):'—'
  let agree=0,total=0
@@ -1753,7 +1768,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.6',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.7',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -1998,7 +2013,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.6')return message('SOLO 24.6 is current.')
+ if(live.version==='24.7')return message('SOLO 24.7 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

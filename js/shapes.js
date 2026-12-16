@@ -88,11 +88,13 @@ export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
   e.context=null
   if(e.lo===0&&e.hi===22&&!e.fixed){
    e.context=contextFor(e,rows,chordAt,pins,scale)
+   const wide=rows[Math.round(e.t/.03)]?.[15]
+   e.wideIndex=wide?e.context.near:null
    // A louder upper partial can mask a fretted fundamental. Only
    // reconsider it with concurrent evidence and a compatible voicing.
    const grip=e.context.best
    const scaleTone=scale?.pcs.includes(e.m%12)
-   if(grip&&!expressive(e)&&(grip.placed.some(p=>p.m===e.m-12)||
+   if(!wide&&grip&&!expressive(e)&&(grip.placed.some(p=>p.m===e.m-12)||
       scaleTone&&open.some(o=>e.m-12-o>=grip.lo&&e.m-12-o<=grip.lo+3))&&
       !open.some(o=>e.m-o>=grip.lo&&e.m-o<=grip.lo+3)){
     const frames=rows.slice(Math.round(e.t/.03),Math.round(e.end/.03))
@@ -110,6 +112,7 @@ export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
    if(n>1&&!identify(pitches,chord))continue
    const fits=grips(pitches,e.lo,e.hi).filter(g=>g.placed.every(p=>{
     const row=rows[Math.round(e.t/.03)]
+    if(e.wideIndex!=null&&p.f&&(p.f<e.wideIndex-2||p.f>e.wideIndex+5))return false
     return !row?.[8]||(row[8][(p.f-row[4])*6+p.s]??0)>-55
    }))
    if(fits.length){
@@ -125,7 +128,7 @@ export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
   if(part.some(e=>e.fixed||e.grips.length||expressive(e))||part[2].t-part[0].t>1.35||part.some((e,j)=>j&&e.t-part[j-1].end>.36))continue
   const notes=part.map(e=>e.m),chord=chordAt(part[1].t)?.label,label=identify(notes,chord)
   if(!label||label.includes("sus")&&chord&&label!==chord)continue
-  const fits=grips(notes,Math.max(...part.map(e=>e.lo)),Math.min(...part.map(e=>e.hi)))
+  const fits=grips(notes,Math.max(...part.map(e=>e.lo)),Math.min(...part.map(e=>e.hi))).filter(g=>g.placed.every((p,j)=>part[j].wideIndex==null||!p.f||Math.abs(p.f-part[j].wideIndex-1.5)<=3.5))
   if(!fits.length)continue
   for(const [j,e] of part.entries()){
    if(e.phrase)continue
@@ -173,6 +176,7 @@ function planWindows(seq,rows){
    if(e.z!=null)cost+=2*Math.abs(k+1.5-e.z)
    else if(hint!=null)cost+=.5*Math.max(0,Math.abs(k-hint)-(e.context?.best?2:0))
    else cost+=.09*Math.max(0,k-13)+.012*Math.abs(k-8)
+   if(e.wideIndex!=null)cost+=3*Math.abs(k-e.wideIndex)
    const grip=e.context?.best
    if(grip){
     const miss=Math.max(0,k-grip.lo,grip.hi-k-3)
@@ -277,7 +281,7 @@ function contextFor(e,rows,chordAt,pins,scale){
   }
  }
  const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)]
- const near=pinned?.fret??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??null)
+ const near=pinned?.fret??rows[center]?.[15]?.index??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??null)
  const tones=[...counts].filter(([,n])=>n>=5).sort((a,b)=>b[1]-a[1]).slice(0,7)
  if(new Set(tones.map(([m])=>m%12)).size<3)return {near}
  // Score every compact inversion on adjacent strings. Do not insert its
