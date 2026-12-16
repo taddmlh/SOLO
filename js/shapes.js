@@ -93,8 +93,17 @@ export function shapeHints(seq,rows,chordAt,expressive,pins=[],scale=null){
    // A louder upper partial can mask a fretted fundamental. Only
    // reconsider it with concurrent evidence and a compatible voicing.
    const grip=e.context.best
+   const near=e.context.near
+   if(!e.originalMidi&&!wide&&near!=null&&e.anchor&&e.m>64+near+5&&!expressive(e)&&
+      open.some(o=>e.m-12-o>=near-1&&e.m-12-o<=near+4)){
+    const frames=rows.slice(Math.max(0,Math.round(e.t/.03)-2),Math.round(e.end/.03)+2)
+    const lower=frames.filter(d=>d[14]?.some(p=>p[0]===e.m-12)).length
+    if(lower>=Math.max(2,frames.length*.22)&&dictionary.get(chordAt(e.t)?.label)?.includes(e.m%12)){
+     e.originalMidi=e.m;e.m-=12
+    }
+   }
    const scaleTone=scale?.pcs.includes(e.m%12)
-   if(!wide&&grip&&!expressive(e)&&(grip.placed.some(p=>p.m===e.m-12)||
+   if(!e.originalMidi&&!wide&&grip&&!expressive(e)&&(grip.placed.some(p=>p.m===e.m-12)||
       scaleTone&&open.some(o=>e.m-12-o>=grip.lo&&e.m-12-o<=grip.lo+3))&&
       !open.some(o=>e.m-o>=grip.lo&&e.m-o<=grip.lo+3)){
     const frames=rows.slice(Math.round(e.t/.03),Math.round(e.end/.03))
@@ -182,9 +191,11 @@ function planWindows(seq,rows){
     const miss=Math.max(0,k-grip.lo,grip.hi-k-3)
     cost+=Math.min(5,miss*1.55)+.14*Math.abs(k-grip.lo)
    }
+   if(e.anchor&&e.wideIndex==null&&e.z==null&&hint===e.anchor.fret)
+    cost+=.85*e.anchor.weight*Math.max(0,Math.abs(k-hint)-1)
    let prev=null,best=Infinity
    if(gap<2)for(const p of path[i-1]){
-    const v=p.cost+Math.min(5,.72*Math.abs(p.k-k))/(1+gap*3)
+    const v=p.cost+Math.min(12,1.08*Math.abs(p.k-k)+(p.k===k?0:1.2))/(1+gap*3)
     if(v<best){prev=p;best=v}
    }
    return {k,cost:cost+(prev?best:0),prev}
@@ -281,29 +292,74 @@ function contextFor(e,rows,chordAt,pins,scale){
   }
  }
  const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)]
- const near=pinned?.fret??rows[center]?.[15]?.index??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??null)
+ const near=pinned?.fret??rows[center]?.[15]?.index??(wide.length>=3?median(wide):locks.length>=3?median(locks):e.priorFret??e.anchor?.fret??null)
  const tones=[...counts].filter(([,n])=>n>=5).sort((a,b)=>b[1]-a[1]).slice(0,7)
  if(new Set(tones.map(([m])=>m%12)).size<3)return {near}
  // Score every compact inversion on adjacent strings. Do not insert its
  // notes into the tab. A ringing string only votes for a hand position.
  const options=[]
+ const forms=chordForms(chord.label)
  for(const n of [3,4])for(const set of combinations(tones,n)){
   if(new Set(set.map(([m])=>m%12)).size<3)continue
   for(const g of grips(set.map(([m])=>m),1,22)){
    const ss=g.placed.map(p=>p.s)
    if(Math.max(...ss)-Math.min(...ss)!==n-1)continue
    const fs=g.placed.map(p=>p.f),lo=Math.min(...fs),hi=Math.max(...fs)
-   const strength=set.reduce((v,[,count])=>v+Math.min(1,count/18),0)
+   const strength=set.reduce((v,[,count])=>v+Math.min(1,count/18)+.7*count/(end-start),0)
    const barre=n-new Set(fs).size
    let score=strength+.22*barre-.14*(hi-lo)
    // In the full mix, bass and keys often double the root below the lead.
    if(rows[center]?.[13]!=='stem')score-=.42*Math.max(0,Math.min(...ss)-1)
-   if(near!=null)score-=.36*Math.max(0,Math.abs(lo-near)-1)
+   if(near!=null)score-=.36*Math.max(0,Math.abs(lo-near)-2)
    if(scale&&pcs.every(pc=>scale.pcs.includes(pc)))score+=.15
-   options.push({lo,hi,score,placed:g.placed})
+   const match=forms.find(f=>g.placed.filter(p=>f.placed.some(q=>p.s===q.s&&p.f===q.f)).length>=3)
+   if(match)score+=.38
+   options.push({lo,hi,score,placed:g.placed,form:match?.form})
   }
  }
  const best=options.sort((a,b)=>b.score-a.score)[0]
  if(!best||best.score<1.65)return {near}
  return {near,best,label:chord.label}
+}
+
+// Transpose familiar open major and minor forms. A partial shape is
+// a prior for candidate scoring, never an instruction to sound a string.
+const shapes=[
+ ['C',0,[0,1,0,2,3,null]],['A',9,[0,2,2,2,0,null]],['G',7,[3,0,0,0,2,3]],
+ ['E',4,[0,0,1,2,2,0]],['D',2,[2,3,2,0,null,null]],
+ ['Am',9,[0,1,2,2,0,null]],['Em',4,[0,0,0,2,2,0]],['Dm',2,[1,3,2,0,null,null]]
+]
+export function chordForms(label){
+ const pcs=dictionary.get(label)
+ if(!pcs)return []
+ const minor=(pcs[1]-pcs[0]+12)%12===3
+ const result=[]
+ for(const [form,root,pattern] of shapes){
+  if(minor!==form.endsWith('m'))continue
+  for(let base=(pcs[0]-root+12)%12;base<=22;base+=12){
+   const placed=[]
+   pattern.forEach((offset,s)=>{
+    if(offset!=null&&base+offset<=22)placed.push({s,f:base+offset,m:open[s]+base+offset})
+   })
+   if(placed.length>=3)result.push({form,placed})
+  }
+ }
+ return result
+}
+
+// Re-register a short slide as a unit. Both endpoints must fit the
+// same string, the measured hand area and the sounding chord.
+export function slideRegister(slide,a,b,rows,chord){
+ if(!a||!b||a.fixed||b.fixed||a.lo||b.lo||!a.anchor||!b.anchor||
+    a.anchor.age>2||b.anchor.age>2||Math.abs(a.anchor.fret-b.anchor.fret)>2)return false
+ const pcs=dictionary.get(chord)
+ if(!pcs||![a,b].every(e=>pcs.includes(e.m%12)&&e.m>64+e.anchor.fret+5))return false
+ if(!open.some(o=>[a,b].every(e=>{
+  const f=e.m-12-o
+  return f>0&&f>=e.anchor.fret-1&&f<=e.anchor.fret+4
+ })))return false
+ const evidence=rows.slice(Math.max(0,Math.round(slide.t/.03)-6),Math.round(slide.end/.03)+6)
+ if(![a,b].every(e=>evidence.filter(r=>r[14]?.some(p=>p[0]===e.m-12)).length>=2))return false
+ for(const e of [a,b]){e.originalMidi=e.m;e.m-=12}
+ return true
 }

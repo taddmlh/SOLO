@@ -1,5 +1,6 @@
+import {anchorTrack,markPhrases} from './phrases.js'
 import {wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
-import {keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
+import {slideRegister,keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
 import {chords} from './chords.js'
 
 const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
@@ -1258,14 +1259,11 @@ function infer(){
  }
 
  let seq=events.filter(e=>e.m)
- for(let s of slides){
- s.active=false
- let k=seq.findIndex(e=>e.t===s.end&&e.m===s.to)
- if(k>0&&seq[k-1].end===s.end&&seq[k-1].t<=s.t&&seq[k-1].m===s.from&&!seq[k].fixed&&!seq[k-1].fixed)s.active=true
- }
  const enabled=$('shapes').checked
+ const anchors=enabled?anchorTrack(data):[]
  for(const e of seq){
   if(e.baseRange)[e.lo,e.hi,e.z]=e.baseRange
+  e.anchor=anchors[Math.round(e.t/.03)]??null
   e.priorFret=null;e.context=null;e.wideIndex=null
   if(!enabled||dataWasConcert||e.fixed||!e.lo)continue
   const span=data.slice(Math.round(e.t/.03),Math.round(e.end/.03))
@@ -1274,8 +1272,20 @@ function infer(){
    e.lo=0;e.hi=22;e.z=null
   }
  }
+ for(const s of slides){
+  s.active=false
+  s.rawFrom??=s.from;s.rawTo??=s.to;s.from=s.rawFrom;s.to=s.rawTo
+  const k=seq.findIndex(e=>e.t===s.end&&e.m===s.to)
+  const a=seq[k-1],b=seq[k]
+  if(k<=0||a.end!==s.end||a.t>s.t||a.m!==s.from||b.fixed||a.fixed)continue
+  if(enabled&&!dataWasConcert&&slideRegister(s,a,b,data,chordAt(s.t)?.label)){
+   s.from=a.m;s.to=b.m
+  }
+  s.active=true
+ }
  if(!dataWasConcert)displayPattern((enabled&&keyFit(data,harmony))||fitPattern(data))
- if(enabled)shapeHints(seq,data,chordAt,e=>bends.some(b=>b[0]<e.end&&b[1]>e.t)||slides.some(s=>s.t<e.end&&s.end>e.t),pins,pattern)
+ const expressive=e=>bends.some(b=>b[0]<e.end&&b[1]>e.t)||slides.some(s=>s.t<e.end&&s.end>e.t)
+ if(enabled)shapeHints(seq,data,chordAt,expressive,pins,pattern)
  else for(const e of seq){e.shape='';e.extra=[];e.grips=[];e.phrase=null;e.window=null;e.planned=null}
  let move=(a,b,e,h)=>{
  if(enabled&&a.grip&&b.grip&&e.t-h.end<1.4){
@@ -1284,11 +1294,15 @@ function infer(){
    return same?0:12
   }
   const shift=Math.abs(a.grip.lo-b.grip.lo)
-  return .48*shift+.12*Math.abs(a.s-b.s)
+  return (.88*shift+.12*Math.abs(a.s-b.s))/(1+Math.max(0,e.t-h.end)*2)
  }
  if(slides.some(s=>s.active&&s.end===e.t))return a.s===b.s&&a.f&&b.f?0:50
  let shift=e.z!=null&&h.z!=null?Math.abs(e.z-h.z):0
  let dist=Math.abs(a.f-b.f),jump=Math.abs(a.s-b.s)
+ if(enabled&&e.z==null&&h.z==null&&a.f&&b.f&&dist>3&&e.t-h.end<.45){
+  const same=e.context?.label&&e.context.label===h.context?.label
+  return ((same?1.35:.9)*(dist-3)+.22*dist+.35*jump)/(1+Math.max(0,e.t-h.end)*2)
+ }
  return (.24*dist+.43*jump+.34*Math.max(0,dist-4)+.45*Math.max(0,jump-1))/(1+shift*.35+Math.abs(e.t-h.end)*2)
  }
  seq.forEach((e,i)=>{
@@ -1305,6 +1319,7 @@ function infer(){
  if(!e.fixed&&view.length)cost-=view.reduce((a,b)=>a+b,0)/view.length*.024
  const fit=scoreGrip(e,s,f,data)
  cost+=fit.cost
+ if(e.context?.best?.placed.some(p=>p.s===s&&p.f===f))cost-=1.2
  if(e.wideIndex!=null&&f)cost+=5*Math.max(0,e.wideIndex-f,f-e.wideIndex-3)
  if(e.planned!=null&&f)cost+=1.3*Math.max(0,Math.abs(f-e.planned-1.5)-1.5)
  const hint=e.wideIndex??data[Math.round(e.t/.03)]?.[12]
@@ -1346,6 +1361,7 @@ function infer(){
  }))slide.active=false;else e.finger=seq[i-1].finger}
  delete e.c
  }
+ markPhrases(seq,expressive)
  layoutTab();dirty=true
 }
 function studyBytes(src){
@@ -1638,6 +1654,8 @@ function layoutTab(){
  }
  tabEnd=x
 }
+const arpInk='#64d7ff',tripletInk='#ff95c5'
+const noteInk=e=>e?.arp?arpInk:e?.triplet?tripletInk:'#8df6ce'
 function drawTab(t,i){
  const W=tab.clientWidth||900,H=152,ratio=Math.min(3,window.devicePixelRatio||1)
  if(tab.width!==Math.round(W*ratio)||tab.height!==Math.round(H*ratio)){tab.width=Math.round(W*ratio);tab.height=Math.round(H*ratio)}
@@ -1659,11 +1677,19 @@ function drawTab(t,i){
  tabHits=[]
  for(let e of events){
  let x=offset+e.tx
+ if(e.triplet?.slot===0){
+  const last=offset+e.triplet.group[2].tx,mid=(x+last)/2
+  if(last>32&&x<W){
+   pen.save();pen.strokeStyle=tripletInk;pen.fillStyle=tripletInk;pen.font='bold 13px system-ui'
+   pen.beginPath();pen.moveTo(x,15);pen.lineTo(x,8);pen.lineTo(mid-8,8)
+   pen.moveTo(mid+8,8);pen.lineTo(last,8);pen.lineTo(last,15);pen.stroke();pen.fillText('3',mid,9);pen.restore()
+  }
+ }
  if(x+e.span<32||x>W+50)continue
  if(!e.m){if(e.rejected){pen.fillStyle='#ffbf77';pen.fillText('?',x,11)}continue}
  let y=32+21*e.s,w=e.label.length*9.65+6,on=e===active
- pen.fillStyle=on?'#8df6ce':'#11161e';pen.fillRect(x-w/2,y-9,w,19)
- pen.font='bold 16px monospace';pen.fillStyle=on?'#10241e':e.end<t?'#97a5b8':'#f3f0e9'
+ pen.fillStyle=on?noteInk(e):'#11161e';pen.fillRect(x-w/2,y-9,w,19)
+ pen.font='bold 16px monospace';pen.fillStyle=on?'#10241e':e.arp||e.triplet?noteInk(e):e.end<t?'#97a5b8':'#f3f0e9'
  pen.fillText(e.label,x,y+1)
  for(const p of e.extra||[]){
   const yy=32+21*p.s
@@ -1725,22 +1751,31 @@ function draw(e,n,amt=0,t=0){
  ctx.beginPath();ctx.arc(82+66*f,56+s*40,6,0,7);ctx.fillStyle='#cbb7ff';ctx.fill()
  }
  })
+ if(e?.arp){
+  ctx.strokeStyle=arpInk;ctx.lineWidth=2
+  for(const p of e.arp.notes.slice(0,3)){
+   if(p===e)continue
+   ctx.beginPath();ctx.arc(82+p.f*66,56+p.s*40,14,0,Math.PI*2);ctx.stroke()
+  }
+ }
  for(const p of e?.extra||[]){
   const x=82+p.f*66,y=56+p.s*40
   ctx.beginPath();ctx.arc(x,y,19,0,7);ctx.fillStyle='#dfd2ff';ctx.fill()
   ctx.fillStyle='#17132a';ctx.fillText(String(p.f),x,y+7)
  }
- for(let p of [n,e])if(p&&p.s>=0){let x=82+p.f*66+(p===e?dx:0),y=56+p.s*40+(p===e?dy:0);ctx.beginPath();ctx.arc(x,y,p===e?21:16,0,7);ctx.strokeStyle='#ffbf77';ctx.lineWidth=3;if(p===e){ctx.fillStyle='#8df6ce';ctx.fill();ctx.fillStyle='#10241e';ctx.font='bold 22px system-ui';ctx.fillText(slide?(dx>0?'→':'←'):p.f,x,y+8)}else ctx.stroke()}
+ for(let p of [n,e])if(p&&p.s>=0){let x=82+p.f*66+(p===e?dx:0),y=56+p.s*40+(p===e?dy:0);ctx.beginPath();ctx.arc(x,y,p===e?21:16,0,7);ctx.strokeStyle='#ffbf77';ctx.lineWidth=3;if(p===e){ctx.fillStyle=noteInk(e);ctx.fill();ctx.fillStyle='#10241e';ctx.font='bold 22px system-ui';ctx.fillText(slide?(dx>0?'→':'←'):p.f,x,y+8)}else ctx.stroke()}
  $('note').textContent=e?.m?name(e.m):'—';$('pos').textContent=e?.m?'String '+(e.s+1)+' · Fret '+e.f:e?.rejected?'Unconfirmed':''
  $('info').textContent=e?.fixed?'Manual correction':d?.[11]==='fade'?'Holding through transition':d?.[11]==='wide'?'Wide view + phrase estimate':d?.[11]==='inferred'?'Estimated from phrase':d?.[11]==='review'?'From reviewed close-up':d?.[10]?'Lead harmonic tracked':e?.rejected?'No supported position':d?.[11]==='early'?'Using first close-up':d?.[11]==='held'?'Using last tracked position':lo!=null?(cell(d,e?.s,e?.f)>=28?'Finger coverage detected':cell(d,e?.s,e?.f)<-18?'Looks exposed · check note':'Finger coverage unclear'):'Audio estimate'
  $('up').textContent=n?'Next  ○  '+name(n.m)+' · '+(n.s+1)+' / '+n.f:''
  $('guess').textContent=e?.m?(e.f?((!e.fixed&&lo!=null&&!slide?['Index','Middle','Ring','Little'][e.f-lo]:null)||e.finger)+' finger suggested':'Open string'):''
- $('alternative').textContent=e?.shape?e.shape+' · estimate':e?.alt||''
+ const description=[e?.arp?e.arp.label+' arpeggio':e?.shape,e?.triplet?'Triplet '+(e.triplet.slot+1)+'/3':''].filter(Boolean).join(' · ')
+ $('alternative').style.color=e?.triplet?tripletInk:e?.arp?arpInk:'#ffbf77'
+ $('alternative').textContent=description?description+' · estimate':e?.alt||''
  if(between)$('info').textContent='Hand visible · no confirmed attack'
  if(guessed){
  const grip=e.context?.best
  const fits=grip&&lo<=grip.lo&&hi>=grip.hi
- $('info').textContent=fits?e.context.label+' shape'+(e.context.near!=null?' · near fret '+Math.round(e.context.near):' · inferred'):e.context?.near!=null?'Near fret '+Math.round(e.context.near)+' · estimated':'Position inferred from fingering'
+ $('info').textContent=fits?e.context.label+(grip.form?' · '+grip.form:'')+' shape'+(e.context.near!=null?' · near fret '+Math.round(e.context.near):' · inferred'):e.context?.near!=null?'Near fret '+Math.round(e.context.near)+' · estimated':'Position inferred from fingering'
  }
  $('edit').classList.toggle('on',editing);$('hint').textContent=editing?'Select the correct string and fret on the diagram.':'Space to play or pause · Arrow keys step through notes · Drag the playhead to scrub'
 }
@@ -1819,7 +1854,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.8',chordName(chordAt(e.t)),e.shape||''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'24.9',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2064,7 +2099,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.8')return message('SOLO 24.8 is current.')
+ if(live.version==='24.9')return message('SOLO 24.9 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
