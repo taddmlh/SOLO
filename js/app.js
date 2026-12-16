@@ -1,3 +1,4 @@
+import {chords} from './chords.js'
 
 const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
 let data=[],events=[],history=[],A=null,B=null,editing=false,busy=false,demo=true,url,idx=-1,dirty=true
@@ -857,6 +858,7 @@ async function analyse(blob,calibrate=false,stem=null){
 
  if(stem)concertMatch=demo&&second||(!demo&&dataWasConcert)
  let s=stem||await deadline(readSamples(blob,calibrate),45000,'Timed out reading the soundtrack. Try a shorter video.'),frames=[],low=+$('cut').value
+ if(!stem)await analyseMix(s)
  let full=!demo&&!stem&&$('band').selectedIndex===0
  audioMode=full?(s.side?'Band · stereo':'Band · mono'):'Solo'
  $('status').textContent='Pass 3 · '+audioMode
@@ -1090,6 +1092,9 @@ function fineBends(ms,p){
  }
 }
 
+// A separated stem contains fresh attacks. Only interpolated or followed
+// frames are restricted to continuing the preceding pitch.
+function continuation(row){return row?.[13]==='bridge'||row?.[13]==='follow'}
 function detect(ms){
  const pitch=data.map(([m,p,z,f])=>m&&f?69+12*Math.log2(f/440)-Number($('tune').value)/100:0)
  curve=Array(ms.length).fill(0);bends=[];expression(ms,pitch)
@@ -1149,7 +1154,7 @@ function detect(ms){
  heldBends(ms,pitch)
  fineBends(ms,pitch)
  // A continuation cannot introduce a new attack or an unrelated note.
- for(let i=1;i<ms.length;i++)if(data[i][13]){
+ for(let i=1;i<ms.length;i++)if(continuation(data[i])){
  if(!ms[i-1]){ms[i]=0;continue}
  if(ms[i]!==ms[i-1]){
  let rise=pitch[i]-ms[i-1]
@@ -1179,7 +1184,7 @@ function group(){
  // Preserve separate attacks when the strict detector reacquires the
  // same note after a sustained drop in level and a fresh rise.
  function reattack(j){
- if(!data[j-1]?.[13]||data[j]?.[13]||!data[j]?.[0]||j<7||!data[j-6][13])return false
+ if(!continuation(data[j-1])||continuation(data[j])||!data[j]?.[0]||j<7||!continuation(data[j-6]))return false
  let valley=Math.min(...data.slice(j-6,j).map(r=>r[1]))
  return data[j+1]?.[0]&&Math.max(data[j][1],data[j+1][1])>valley*1.5&&Math.max(...data.slice(Math.max(0,j-14),j-6).map(r=>r[1]))>valley*1.55
  }
@@ -1328,7 +1333,7 @@ async function load(file,re=false,prime=true,saved=null){
  let token=++generation;views=[];shotAt=[];audioMode="Solo"
  if(opening)opening()
  busy=true;$('notice').hidden=true;$('status').textContent='Opening video…'
- v.pause();$('clear').click();history=[];events=[];curve=[];bends=[];vib=[];slides=[];vibratos=[];data=[];editing=false;dirty=true;tabEnd=0
+ v.pause();$('clear').click();history=[];events=[];curve=[];bends=[];vib=[];slides=[];vibratos=[];data=[];editing=false;dirty=true;tabEnd=0;harmony=[];chordError=false
  try{
  if(!re){
  studyKey=saved?.key||crypto.randomUUID()
@@ -1346,6 +1351,14 @@ async function load(file,re=false,prime=true,saved=null){
  data=saved.data;views=saved.views;audioMode=saved.audioMode
  $('tune').value=saved.tune;$('direction').selectedIndex=saved.dir;$('cut').value=saved.cut;$('band').selectedIndex=saved.band
  }else data=demo&&!re&&ready?(second?concertData:ready).map(r=>r.slice()):await analyse(blob,!re,stem)
+ if(saved?.harmony?.length)harmony=saved.harmony
+ if(!harmony.length){
+  try{
+   const mix=demo&&!second&&pcm?originalSamples():await deadline(decodeTrack(blob,await audioTrack(blob).catch(()=>null)),45000,'Mix unavailable')
+   await analyseMix(mix)
+  }catch{chordError=true}
+ }
+ $('chordExport').disabled=!harmony.length
  dataWasConcert=data.some(r=>r[11]==='review')
  indexShots(saved?data.map(d=>d.slice()):data,dataWasConcert)
  if(!saved)fillGaps(data,dataWasConcert);else displayPattern(saved.pattern)
@@ -1410,6 +1423,55 @@ function drawOverlay(t){
  for(let f=d[4]-1;f<=d[5];f++)edge(f,f===d[4]-1?'#ffcd65':'#21f3bd',2)
 }
 const tab=$('tablature'),pen=tab.getContext('2d')
+let harmony=[],chordError=false,hitChords=[]
+const chordName=c=>c?.label?c.label+(c.uncertain?'?':''):'—'
+function chordAt(t){return harmony.find(c=>c.start<=t&&t<c.end)}
+async function analyseMix(samples){
+ const report=n=>$('status').textContent='Original mix · estimating chords '+n+'%'
+ report(0)
+ harmony=await chords(samples,Number($('tune').value)/100,report)
+}
+function drawChords(t,offset,cursor,W,ratio){
+ const canvas=$('harmony'),g=canvas.getContext('2d')
+ if(canvas.width!==Math.round(W*ratio)||canvas.height!==Math.round(40*ratio)){
+  canvas.width=Math.round(W*ratio);canvas.height=Math.round(40*ratio)
+ }
+ g.setTransform(ratio,0,0,ratio,0,0)
+ g.fillStyle='#11161e';g.fillRect(0,0,W,40)
+ const current=chordAt(t)
+ const label=chordError?'Audio unavailable':chordName(current)
+ if($('nowChord').textContent!==label)$('nowChord').textContent=label
+ hitChords=[]
+ if(!events.length||!harmony.length)return
+ function xAt(s){
+  let lo=0,hi=events.length
+  while(lo<hi){let mid=(lo+hi)>>1;if(events[mid].end<=s)lo=mid+1;else hi=mid}
+  let e=events[lo]
+  return offset+(e?e.tx+e.span*clamp((s-e.t)/Math.max(.001,e.end-e.t),0,1):tabEnd)
+ }
+ g.font='bold 16px system-ui';g.textBaseline='middle'
+ for(const c of harmony){
+  const left=Math.max(0,xAt(c.start)),right=Math.min(W,xAt(c.end))
+  if(right<=left)continue
+  const on=c===current
+  g.fillStyle=on?'#3b3554':'#242a37';g.fillRect(left,1,right-left-1,38)
+  g.fillStyle=on?'#e4d6ff':'#acb7ca'
+  if(right-left>26)g.fillText(chordName(c),left+8,20,right-left-14)
+  hitChords.push({left,right,t:c.start})
+ }
+ g.fillStyle='#8df6ce';g.fillRect(cursor,0,2,40)
+}
+$('harmony').onclick=e=>{
+ const hit=hitChords.find(h=>e.offsetX>=h.left&&e.offsetX<h.right)
+ if(!hit||busy||separating)return
+ v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();v.currentTime=hit.t+.001
+}
+$('chordExport').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob(['start,end,chord,uncertain\n'+harmony.map(c=>[c.start.toFixed(3),c.end.toFixed(3),c.label,c.uncertain].join(',')).join('\n')],{type:'text/csv'}))
+ a.download='SOLO-chords.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+}
+
 let tabEnd=0,tabHits=[]
 function layoutTab(){
  let x=0
@@ -1444,6 +1506,7 @@ function drawTab(t,i){
  pen.fillStyle='#11161e';pen.fillRect(0,0,W,H)
  let active=events[i],cursor=Math.max(93,W*.29),pos=active?active.tx+active.span*clamp((t-active.t)/(active.end-active.t),0,1):tabEnd
  let offset=cursor-pos
+ drawChords(t,offset,cursor,W,ratio)
  pen.textAlign='center';pen.textBaseline='middle';pen.font='bold 14px monospace'
  for(let j=0;j<6;j++){
  let y=32+j*21
@@ -1595,7 +1658,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version\n'+events.filter(e=>e.m).map(e=>[e.t.toFixed(3),e.end.toFixed(3),name(e.m),e.s+1,e.f,e.finger,!!e.fixed,e.id,24].join(',')).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord\n'+events.filter(e=>e.m).map(e=>[e.t.toFixed(3),e.end.toFixed(3),name(e.m),e.s+1,e.f,e.finger,!!e.fixed,e.id,'24.3',chordName(chordAt(e.t))].join(',')).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('scaleDots').onchange=()=>dirty=true
@@ -1646,7 +1709,7 @@ async function saveStudy(){
  let name=demo?'Study '+(second?'2':'1'):blob.name||'Video'
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const meta={name,key:studyKey,updated:Date.now()}
- const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,data,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
+ const state={...meta,file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:$('direction').selectedIndex,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,studyKey);s('index').put(meta,studyKey)})
  navigator.storage?.persist?.().catch(()=>{})
  await listStudies();message('Saved on this device · '+name)
@@ -1744,32 +1807,80 @@ function refreshRows(){
  }
  infer();history=[];dirty=true
 }
+// Guitar Lab always writes stereo 16-bit PCM at 44.1 kHz. Read bounded
+// blocks directly, avoiding another platform audio decoder on iPad.
+async function guitarSamples(wav,progress){
+ const head=new DataView(await wav.slice(0,44).arrayBuffer())
+ if(head.getUint32(0)!==0x52494646||head.getUint32(24,true)!==44100||head.getUint16(22,true)!==2||head.getUint16(34,true)!==16||head.getUint32(36)!==0x64617461)throw Error('Unexpected guitar WAV. Separate the phrase again.')
+ const count=Math.floor((wav.size-44)/4),result=new Float32Array(Math.ceil(count*12000/44100))
+ if(!count)throw Error('Empty guitar track.')
+ for(let i=0;i<count;i+=44100){
+  const start=Math.max(0,i-147),end=Math.min(i+44100+147,count)
+  const pcm=new Int16Array(await wav.slice(44+4*start,44+4*end).arrayBuffer())
+  const mono=new Float32Array(end-start)
+  for(let j=0;j<mono.length;j++)mono[j]=(pcm[2*j]+pcm[2*j+1])/65536
+  const part=analyseSamples({sampleRate:44100,length:mono.length,numberOfChannels:1,getChannelData:()=>mono},false)
+  const skip=i?40:0
+  result.set(part.subarray(skip,skip+Math.min(12000,result.length-i/44100*12000)),i/44100*12000)
+  if(i%176400===0){progress('Reading guitar · '+Math.floor(i/count*100)+'%');await new Promise(r=>setTimeout(r,0))}
+ }
+ return result
+}
 $('apply').onclick=guard(async()=>{
  if(!isolated||busy||separating)return
  const [a,b]=region
  if(events.some(e=>e.fixed&&e.t<b&&e.end>a))throw Error('This section contains corrections. Save a copy and choose an unedited region.')
  v.pause();separating=true
+ const progress=text=>{$('status').textContent=text;$('job').textContent=text}
+ const controls=['apply','isolate','revert','store','edit','undo','run']
+ const disabled=controls.map(id=>$(id).disabled)
+ for(const id of controls)$(id).disabled=true
+ message('')
+ const original=data,oldMode=audioMode,prior=baseline
  try{
- const s=await decodeTrack(isolated,null),frames=[]
- for(let k=0;k<s.length;k+=360)frames.push(spectral(s,k,+$('cut').value))
- const gate=frames.reduce((n,x)=>Math.max(n,x[1]),0)*.045
- baseline??={data:data.map(r=>r.slice()),audioMode}
- const l=Math.ceil(a/.03)
- for(let i=l;i<data.length&&i*.03<b;i++){
-  let [f,level]=frames[Math.round((i*.03-a)/.03)]||[0,0]
-  let d=data[i],m=level>gate&&f?Math.round(69+12*Math.log2(f/440)-analysisOffset):0
+ progress('Reading guitar…')
+ const s=await guitarSamples(isolated,progress),frames=[]
+ let gate=0
+ for(let k=0;k<s.length;k+=360){
+  const frame=spectral(s,k,+$('cut').value)
+  gate=Math.max(gate,frame[1]);frames.push([frame[0],frame[1]])
+  if(frames.length%60===0){progress('Analysing guitar · '+Math.round(k/s.length*100)+'%');await new Promise(r=>setTimeout(r,0))}
+ }
+ if(!gate)throw Error('No guitar audio detected. Check the isolated track.')
+ gate*=.045
+ const updated=data.map(r=>r.slice())
+ let voiced=0
+ for(let i=Math.ceil(a/.03);i<updated.length&&i*.03<b;i++){
+  const [f,level]=frames[Math.min(frames.length-1,Math.round((i*.03-a)/.03))]||[0,0]
+  const d=updated[i],m=level>gate&&f?Math.round(69+12*Math.log2(f/440)-analysisOffset):0
+  if(m)voiced++
   d[0]=m;d[3]=m?f:0;d[13]='stem'
  }
- audioMode='Guitar · '+stamp(a);refreshRows();$('revert').disabled=false;message('Tab updated for the selected audio. Restore mix analysis to compare.')
- }finally{separating=false}
+ if(!voiced)throw Error('No lead detected in this phrase. Try a wider selection.')
+ progress('Updating tablature…')
+ await new Promise(r=>setTimeout(r,0))
+ baseline??={data:original,audioMode}
+ data=updated;audioMode='Guitar · '+stamp(a);refreshRows()
+ const n=events.filter(e=>e.m&&e.t<b&&e.end>a).length
+ if(!n)throw Error('No playable notes in this range. Try a wider selection.')
+ const count=n+(n===1?' note':' notes')
+ $('status').textContent='Guitar tab updated · '+count
+ $('job').textContent='Tab updated · '+stamp(a)+' – '+stamp(b)+' · '+count+'. Playback and chord estimates use the original mix.'
+ }catch(e){
+  if(data!==original){data=original;audioMode=oldMode;baseline=prior;refreshRows()}
+  $('status').textContent='Tab unchanged'
+  $('job').textContent='Tab unchanged · '+e.message
+ }finally{
+  separating=false;controls.forEach((id,i)=>$(id).disabled=disabled[i]);$('revert').disabled=!baseline
+ }
 })
-$('revert').onclick=()=>{if(baseline&&!separating&&!busy){data=baseline.data;audioMode=baseline.audioMode;baseline=null;refreshRows();$('revert').disabled=true;message('Original transcription restored.')}}
+$('revert').onclick=()=>{if(baseline&&!separating&&!busy){data=baseline.data;audioMode=baseline.audioMode;baseline=null;refreshRows();$('revert').disabled=true;$('status').textContent='Mix tab restored';$('job').textContent='Mix tab restored. The isolated guitar is still available.'}}
 const registration='serviceWorker' in navigator?navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>null):Promise.resolve(null)
 $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='24.1')return message('SOLO 24.1 is current.')
+ if(live.version==='24.3')return message('SOLO 24.3 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

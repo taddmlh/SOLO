@@ -1,5 +1,5 @@
-const shell='solo-shell-24.1'
-const files=['./','./index.html','./manifest.webmanifest','./js/app.js','./js/engine.js','./js/worker.js','./recipe.json','./icons/180.png','./icons/192.png','./icons/512.png',...['processor.js','fft.js','constants.js','ort.webgpu.min.mjs','ort-wasm-simd-threaded.asyncify.mjs','ort-wasm-simd-threaded.asyncify.wasm'].map(n=>'./vendor/'+n)]
+const shell='solo-shell-24.3'
+const files=['./','./index.html','./manifest.webmanifest','./js/app.js','./js/chords.js','./js/engine.js','./js/worker.js','./recipe.json','./icons/180.png','./icons/192.png','./icons/512.png',...['processor.js','fft.js','constants.js','ort.webgpu.min.mjs','ort-wasm-simd-threaded.asyncify.mjs','ort-wasm-simd-threaded.asyncify.wasm'].map(n=>'./vendor/'+n)]
 self.addEventListener('install',e=>e.waitUntil(caches.open(shell).then(c=>c.addAll(files.map(url=>new Request(url,{cache:'reload'}))))))
 self.addEventListener('message',e=>{if(e.data==='activate')self.skipWaiting()})
 self.addEventListener('activate',e=>e.waitUntil((async()=>{
