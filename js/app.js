@@ -1,3 +1,4 @@
+import {movieIndex,frameTimes,frameTarget} from './frames.js'
 import {silhouette,mapleView,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
 import {calibrateMotion,followWrist,wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
@@ -274,29 +275,10 @@ function resolveBassConflicts(rows,frames,offset){
  return rows
 }
 
-// Extract a self-contained audio track from ordinary non-fragmented QuickTime / MP4 files.
+// Extract a self-contained audio track from ordinary QuickTime / MP4 files.
 async function audioTrack(file){
- const four=(v,p)=>String.fromCharCode(...new Uint8Array(v.buffer,v.byteOffset+p,4))
- const read64=(v,p)=>v.getUint32(p)*4294967296+v.getUint32(p+4)
- function atom(v,p,limit){
- let n=v.getUint32(p),tag=four(v,p+4),h=n===1?16:8
- n=n===1?read64(v,p+8):n||limit-p
- if(n<h||n>limit-p)throw Error('Invalid media container')
- return {tag,p,h,end:p+n,b:p+h}
- }
- for(let pos=0;pos+8<=file.size;){
- let header=new DataView(await file.slice(pos,pos+16).arrayBuffer()),top=atom(header,0,file.size-pos),start=pos
- pos+=top.end
- if(top.tag!=='moov')continue
- if(top.end>32000000)throw Error('Large movie index')
- let bytes=new Uint8Array(await file.slice(start,pos).arrayBuffer()),v=new DataView(bytes.buffer)
- function children(box){
- let list=[]
- for(let p=box.b;p+8<=box.end;){let a=atom(v,p,box.end);list.push(a);p=a.end}
- return list
- }
- let find=(box,t)=>children(box).find(a=>a.tag===t),u=p=>v.getUint32(p)
- let tracks=children(top).filter(a=>a.tag==='trak'),audio=tracks.find(t=>four(v,find(find(t,'mdia'),'hdlr').b+8)==='soun')
+ const {track:select,tracks,top,bytes,v,children,find,u,read64}=await movieIndex(file)
+ const audio=select('soun')
  if(!audio)throw Error('No audio track')
  let tab=find(find(find(audio,'mdia'),'minf'),'stbl'),sizes=find(tab,'stsz'),map=find(tab,'stsc'),offsets=find(tab,'stco')||find(tab,'co64')
  if(!sizes||!map||!offsets||!u(offsets.b+4))throw Error('Unsupported track layout')
@@ -337,8 +319,6 @@ async function audioTrack(file){
   }
  }catch{} // Keep the extracted track for other codecs.
  return track
- }
- throw Error('No movie index')
 }
 async function fingerprint(payload){
  let b=new Uint8Array(await payload.arrayBuffer()),h=2166136261,g=5381
@@ -1474,6 +1454,7 @@ async function load(file,re=false,prime=true,saved=null){
  if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob)
  $('tune').value=demo&&!second?40:0;$('direction').selectedIndex=0;$('cut').value=demo?185:140
  }
+ if(!re)loadFrameTimes(blob)
  await prepareMedia(url,prime)
  if(generation!==token)return
  $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
@@ -1941,16 +1922,39 @@ wave.onpointerup=wave.onpointercancel=wave.onlostpointercapture=e=>{
  if(B!=null&&(v.currentTime<A||v.currentTime>=B))$('clear').click()
  if(resume&&!v.ended)v.play()
 }
+let timestamps=null
+const frameButtons=[$('prevFrame'),$('nextFrame')]
+async function loadFrameTimes(file){
+ timestamps=null
+ for(const button of frameButtons)button.disabled=true
+ const times=await movieIndex(file).then(frameTimes).catch(()=>null)
+ if(file!==blob)return
+ timestamps=times
+ for(const button of frameButtons){
+  button.disabled=false
+  button.title=button.getAttribute('aria-label')+(times?'':' (estimated 1/30 second)')
+ }
+}
+function stepFrame(direction){
+ if(busy||frameButtons[0].disabled||!Number.isFinite(v.duration))return
+ v.pause()
+ v.currentTime=frameTarget(timestamps,v.currentTime,direction,v.duration)
+}
+frameButtons[0].onclick=()=>stepFrame(-1)
+frameButtons[1].onclick=()=>stepFrame(1)
 function step(k){if(busy)return;v.pause();let j=idx+k;while(events[j]&&!events[j].m)j+=k;if(events[j])v.currentTime=events[j].t+.002}
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1)
-document.onkeydown=e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.code==='Space'){e.preventDefault();$('play').click()}if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)}
+document.onkeydown=e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&(e.key===','||e.key==='.')){
+ e.preventDefault();stepFrame(e.key===','?-1:1);return
+ }
+ if(e.code==='Space'){e.preventDefault();$('play').click()}if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)}
 $('a').onclick=()=>{A=v.currentTime;B=null;$('range').textContent='A  '+time(A)+' · Set B to loop'}
 $('b').onclick=()=>{A??=0;if(v.currentTime>A+.05){B=v.currentTime;$('range').textContent=time(A)+' → '+time(B)+' · Looping';v.currentTime=A}}
 $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end during playback.'}
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.3',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.4',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2060,7 +2064,7 @@ async function saveStudy(copy=false){
  let name=demo?'Study '+(second?'2':'1'):blob.name||'Video'
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.3',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.4',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2234,7 +2238,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.3')return message('SOLO 25.3 is current.')
+ if(live.version==='25.4')return message('SOLO 25.4 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
