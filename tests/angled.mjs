@@ -30,13 +30,14 @@ assert.equal(recoverRun(Array(6).fill(0),rows.slice(0,6)).size,0)
 assert.equal(recoverRun(Array(18).fill(0),rows.map(()=>[])).size,0)
 console.log('Angled fret detection and treble recovery passed')
 
-import {mapleView,nutView,nutPositions,constrainNut} from '../js/angled.js'
+import {handOnBoard,boardTrack} from "../js/board.js"
+import {mapleBoard,nutView,nutPositions,constrainNut} from '../js/angled.js'
 import {stableNecks} from '../js/wide.js'
-function studio(flip,wires){
+function studio(flip,wires,withHand=true){
  const px=new Uint8Array(600*450*4)
  const frets=Array.from({length:22},(_,i)=>Math.round(450-336*(1-2**(-(i+1)/12))))
  for(let x=210;x<455;x++)for(let h=-18;h<46;h++){
-  const hand=x>=300&&x<=325
+  const hand=withHand&&x>=300&&x<=325
   if(!hand&&(h<0||h>=26))continue
   const y=Math.round(280-.18*x)+h
   const color=hand?[170,92,81]:Math.abs(x-450)<=1?[240,219,190]:
@@ -46,9 +47,10 @@ function studio(flip,wires){
  return px
 }
 for(const flip of [0,1]){
- const view=mapleView(studio(flip,true),flip)
+ const pixels=studio(flip,true),board=mapleBoard(pixels,flip)
+ const view=handOnBoard(pixels,flip,board)
  assert.ok(view?.maple&&Math.abs(view.nut-450)<=1&&view.index>=6&&view.index<=9)
- assert.equal(mapleView(studio(flip,false),flip),null)
+ assert.equal(mapleBoard(studio(flip,false),flip),null)
  assert.equal(nutView(studio(flip,true),flip),null)
 }
 const tight={head:true,index:1,hand:275,tip:415,m:-.24}
@@ -81,3 +83,16 @@ for(const flip of [0,1]){
 }
 assert.deepEqual(nutPositions([tight,null,null,tight],[0,0,0,0],new Set([1])),[1,null,null,1])
 console.log('Silhouette geometry and fade boundaries passed')
+
+for(const flip of [0,1]){
+ const pixels=studio(flip,true,false)
+ const bare=mapleBoard(pixels,flip)
+ assert.ok(bare?.wires.length>8)
+ assert.equal(handOnBoard(pixels,flip,bare),null)
+ const grid=[bare,bare,bare,null,bare,bare,bare],same=grid.map(()=>0)
+ assert.ok(boardTrack(grid,same,new Set())[3]?.heldGrid)
+ assert.equal(boardTrack(grid,[0,0,0,0,1,1,1],new Set())[3],null)
+ assert.equal(boardTrack(grid,same,new Set([3]))[3],null)
+ assert.equal(boardTrack([bare],[0],new Set())[0],null)
+}
+console.log('Independent board detection and shot boundaries passed')

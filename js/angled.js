@@ -1,6 +1,6 @@
 // Raking view of a light wooden neck under dark stage lighting.
 // Fit the upper edge, then confirm it with dark, oblique fret wires.
-export function angled(px,flip){
+export function angledBoard(px,flip){
  const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
  const warm=(x,y)=>{
   const i=at(x,y)
@@ -33,16 +33,6 @@ export function angled(px,flip){
  const width=band.map(a=>a[2]).sort((a,b)=>a-b)[band.length>>1]
  const heel=band[0][0],nut=band.at(-1)[0],span=nut-heel
  if(span<170||span>width*13||width<24)return null
- let hand,weight=0
- for(let x=Math.round(heel+.25*span);x<nut-8;x+=2){
-  let above=0,below=0
-  for(let u=x-10;u<=x+10;u+=2)for(let h=6;h<width;h+=3){
-   if(warm(u,top(u)-h))above++
-   if([u-20,u,u+20,u+40].some(a=>a<598&&warm(a,top(a)+width+h)))below++
-  }
-  if(above>width*.55&&below>width*.75&&2*above+below>weight){weight=2*above+below;hand=x}
- }
- if(!hand)return null
  let wires=[],lean=0,quality=0
  for(let k=-1;k<=1.01;k+=.1){
   const peaks=[]
@@ -82,12 +72,31 @@ export function angled(px,flip){
   longest=Math.max(longest,count)
  }
  if(longest<7)return null
+ return {heel,tip:nut,nut,width,m,c:c+width*.5,lean,wires,angled:true}
+}
+export function angled(px,flip,board=angledBoard(px,flip)){
+ if(!board)return null
+ const {heel,nut,width,m,c,wires}=board,span=nut-heel,top=x=>x*m+c-width*.5
+ const warm=(x,y)=>{
+  const i=4*(600*Math.round(y)+(flip?599-x:x))
+  return px[i]>60&&px[i]>px[i+1]*1.24&&px[i]>px[i+2]*1.28&&px[i+1]>16
+ }
+ let hand,weight=0
+ for(let x=Math.round(heel+.25*span);x<nut-8;x+=2){
+  let above=0,below=0
+  for(let u=x-10;u<=x+10;u+=2)for(let h=6;h<width;h+=3){
+   if(warm(u,top(u)-h))above++
+   if([u-20,u,u+20,u+40].some(a=>a<598&&warm(a,top(a)+width+h)))below++
+  }
+  if(above>width*.55&&below>width*.75&&2*above+below>weight){weight=2*above+below;hand=x}
+ }
+ if(!hand)return null
  // The headstock may be clipped. Estimate only a four-fret region.
  const last=wires.at(-1)
  const end=last>hand+width&&last>nut-width*2?last:nut
  const fraction=.72*(end-hand)/(end-heel)
  const index=Math.max(1,Math.min(19,Math.round(-12*Math.log2(1-fraction)-1)))
- return {heel,tip:nut,nut,hand,width,m,c:c+width*.5,index,lean,wires,angled:true}
+ return {...board,hand,index}
 }
 
 // Retain treble evidence before stereo rejection or removal of bass harmonics.
@@ -146,7 +155,7 @@ export function recoverRun(ms,rows){
 
 // A tight crop can show only a handful of frets. Look for the widening
 // headstock and a separate thumb silhouette above a long wooden edge.
-export function nutView(px,flip){
+export function nutBoard(px,flip){
  const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
  const wood=(x,y)=>{
   const p=at(x,y)
@@ -175,19 +184,12 @@ export function nutView(px,flip){
  }
  if(best<32)return null
  const top=x=>m*x+c
- const runs=[]
- for(let x=10;x<590;x+=3){
-  if(px[at(x,top(x)-10)]<46||px[at(x,top(x)-17)]<46)continue
-  const r=runs.at(-1)
-  if(r&&x-r.end<=24)r.end=x
-  else runs.push({x,end:x})
- }
+ const runs=edgeRuns(px,at,top)
  const head=runs.find(r=>r.x>300&&r.end-r.x<170&&r.end-r.x>=39)
- const thumb=runs.filter(r=>r.x>45&&r.end-r.x>=26&&r.end-r.x<155&&r.end<head?.x-25).at(-1)
- if(!thumb||!head)return null
- const nut=head.x-4,hand=(thumb.x+thumb.end)/2
+ if(!head)return null
+ const nut=head.x-4
  const widths=[]
- for(let x=10;x<thumb.x-30;x+=5){
+ for(let x=10;x<nut*.37;x+=5){
   let h=70
   while(h<155&&(wood(x,top(x)+h)||wood(x,top(x)+h+4)))h+=2
   widths.push(h)
@@ -220,9 +222,30 @@ export function nutView(px,flip){
    }
   }
  }
- if(quality<62||nut-hand>step*4.6)return null
+ if(quality<62)return null
+ return {heel:10,tip:nut,nut,width,m,c:c+width/2,lean,wires,step,head:true}
+}
+function edgeRuns(px,at,top){
+ const runs=[]
+ for(let x=10;x<590;x+=3){
+  if(px[at(x,top(x)-10)]<46||px[at(x,top(x)-17)]<46)continue
+  const r=runs.at(-1)
+  if(r&&x-r.end<=24)r.end=x
+  else runs.push({x,end:x})
+ }
+ return runs
+}
+export function nutView(px,flip,board=nutBoard(px,flip)){
+ if(!board)return null
+ const {nut,width,m,c,step,lean}=board
+ const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
+ const runs=edgeRuns(px,at,x=>m*x+c-width/2)
+ const thumb=runs.filter(r=>r.x>45&&r.end-r.x>=26&&r.end-r.x<155&&r.end<nut-21).at(-1)
+ if(!thumb)return null
+ const hand=(thumb.x+thumb.end)/2
+ if(nut-hand>step*4.6)return null
  const index=Math.max(1,Math.round((nut-hand)/step-1.5))
- return {heel:10,tip:nut,nut,hand:hand+lean*width/2,width,m,c:c+width/2,index,lean,wires,head:true}
+ return {...board,hand:hand+lean*width/2,index}
 }
 
 // Keep the physical limit through brief occlusions without copying the
@@ -268,7 +291,7 @@ export function constrainNut(ms,rows,strings){
 
 // Front-facing maple neck. Fit the two edges independently of the
 // brightness of the strings, then match fret contrasts to a scale length.
-export function mapleView(px,flip){
+export function mapleBoard(px,flip){
  const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
  const amber=(x,y)=>{
   const p=at(x,y),r=px[p],g=px[p+1],b=px[p+2]
@@ -312,21 +335,31 @@ export function mapleView(px,flip){
   if(guard&&end-guard>245&&guard<=start+12)start=guard
  }
  if(end-start<140)return null
- // Locate a hand crossing both edges. Reject the pickguard and body.
- let hand,weight=0
- for(let x=start+28;x<end-26;x+=2){
-  let above=0,below=0
-  for(let u=x-10;u<=x+10;u+=2)for(let h=4;h<=18;h+=3){
-   const skin=y=>{
-    const p=at(u,y)
-    return px[p]>85&&px[p]>px[p+1]*1.27&&px[p+2]>.56*px[p+1]
-   }
-   if(skin(top(u)-h))above++
-   if(skin(top(u)+width+h))below++
+ // Dark inlays are compact spots rather than long transverse lines.
+ // Test both the single markers and the paired octave markers.
+ const spots=new Float32Array(600),pair=new Float32Array(600)
+ const light=(x,h)=>px[at(x,top(x)+h)+1]||0
+ for(let x=start;x<=end;x++){
+  const spot=h=>{
+   const d=Math.max(3,Math.round(width*.14))
+   return Math.max(0,Math.min(65,(light(x-d,h)+light(x+d,h))/2-light(x,h),
+    (light(x,h-d)+light(x,h+d))/2-light(x,h)))
   }
-  if(above>=8&&below>=12&&above+below>weight){weight=above+below;hand=x}
+  for(let j=-2;j<=2;j++){
+   spots[x]=Math.max(spots[x],spot(Math.round(width*.5)+j))
+   pair[x]=Math.max(pair[x],Math.min(spot(Math.round(width*.24)+j),spot(Math.round(width*.76)+j)))
+  }
  }
- if(!hand)return null
+ const markers=(wires,lean)=>{
+  let score=0
+  for(const f of [3,5,7,9,12,15,17,19,21]){
+   if(!wires[f-1])break
+   const x=Math.round((wires[f-2]+wires[f-1]+lean*width)/2)
+   const field=f===12?pair:spots
+   score+=(f===12?1.4:.36)*Math.max(field[x-1]||0,field[x]||0,field[x+1]||0)
+  }
+  return score
+ }
  if(width>=39&&guard===start&&end-start>245){
   // Fit perspective by comparing each projected wire to its neighbours.
   // A curved spacing model accounts for the nut being nearer the lens.
@@ -349,15 +382,17 @@ export function mapleView(px,flip){
      const v=Math.max(profile[x-1],profile[x],profile[x+1])
      if(v>9){hits++;score+=Math.min(26,v)}
     }
-    if(hits<8||score<=quality)continue
+    if(hits<8)continue
+    score+=markers(wires,-.14)
+    if(score<=quality)continue
     quality=score
-    const fraction=(nut-hand)/(nut-start)
-    const index=Math.max(1,Math.min(19,Math.round(-12*Math.log2(1-.719*fraction/(1+k*(1-fraction)))-1)))
-    fit={heel:start,tip:nut,nut,hand,width,m,c:c+width/2,index,lean:-.14,wires,head:true,maple:true}
+    fit={heel:start,tip:nut,nut,width,m,c:c+width/2,lean:-.14,wires,head:true,maple:true,perspective:true}
    }
   }
   if(fit)return fit
  }
+ // Never interpret a cropped, foreshortened board as a short flat neck.
+ if(width>=39)return null
  let result=null,quality=0
  for(const lean of [0,-.16,.16,-.32,.32]){
   const contrast=new Float32Array(600)
@@ -368,7 +403,7 @@ export function mapleView(px,flip){
    }
   }
   for(let nut=end-18;nut<Math.min(end+24,570);nut++){
-   if(contrast[nut]<.8*Math.max(...contrast.subarray(end-22,end+24))||contrast[nut]<26||nut-hand<30)continue
+   if(contrast[nut]<.8*Math.max(...contrast.subarray(end-22,end+24))||contrast[nut]<26)continue
    for(let scale=(nut-start)*1.23;scale<(nut-start)*1.75;scale+=2){
     const wires=[]
     let hits=0,score=contrast[nut]*1.5
@@ -379,11 +414,11 @@ export function mapleView(px,flip){
      const val=Math.max(...[x-1,x,x+1].map(a=>-contrast[a]))
      if(val>=10){hits++;score+=Math.min(28,val)*(f<=6?3:1)}
     }
-    if(hits<9||hits<wires.length*.52||score<=quality)continue
-    const index=Math.round(-12*Math.log2(1-(nut-hand)/scale)-1.5)
-    if(index<1||index>19)continue
+    if(hits<9||hits<wires.length*.52)continue
+    score+=markers(wires,lean)
+    if(score<=quality)continue
     quality=score
-    result={heel:start,tip:nut,nut,hand,width,m,c:c+width/2,index,lean,wires,head:true,maple:true}
+    result={heel:wires.at(-1),tip:nut,nut,width,m,c:c+width/2,lean,wires,head:true,maple:true}
    }
   }
  }
@@ -393,7 +428,7 @@ export function mapleView(px,flip){
 // Dark neck against a light background. A saturated blue headstock is
 // only a seed. Require a sustained straight silhouette and skin crossing
 // the neck before returning a position.
-export function silhouette(px,flip){
+export function outlineBoard(px,flip){
  const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
  const blue=[]
  for(let x=200;x<580;x+=3)for(let y=60;y<310;y+=3){
@@ -425,9 +460,7 @@ export function silhouette(px,flip){
  if(quality<22)return null
  // A warm patch across the treble edge leads back to the wrist.
  const norm=Math.hypot(1,m),nut=Math.round(tip-19/norm)
- let weight=0,hand
- // Project both sides of the hand onto the neck axis. The picking
- // hand lies beyond the end of this search even when it covers the pickup.
+
  let span=Math.max(130,Math.min(161,18*Math.sqrt(count)))/norm
  // A visible metal neck pickup gives a stronger scale reference when
  // the picking hand lifts away, exposing the full length of the neck.
@@ -442,6 +475,14 @@ export function silhouette(px,flip){
   if(gold>=32){span=d/norm;pickup=true;break}
  }
  const heel=Math.round(nut-span)
+ return {heel,nut,tip,m,c,width,outline:true,span,pickup}
+}
+export function silhouette(px,flip,board=outlineBoard(px,flip)){
+ if(!board)return null
+ const {heel,nut,m,c,width,span,pickup}=board,norm=Math.hypot(1,m)
+ const at=(x,y)=>4*(600*Math.round(y)+(flip?599-x:x))
+ let weight=0,hand
+ // Project both sides of the hand onto the neck axis.
  for(let x=nut-2;x>nut-span*(pickup ? .96 : .83);x--){
   let above=0,below=0
   for(let u=x-8;u<=x+8;u+=2)for(let h=-26;h<=26;h+=2){
@@ -457,5 +498,5 @@ export function silhouette(px,flip){
  if(!hand||weight<35||!pickup&&hand<=nut-span*.8)return null
  const fraction=.72*(nut-hand)/(nut-heel)
  const index=Math.max(1,Math.min(19,Math.round(-12*Math.log2(1-fraction)-1)))
- return {heel,nut,tip,hand,index,m,c,width,outline:true}
+ return {...board,hand,index}
 }

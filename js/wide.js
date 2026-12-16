@@ -1,7 +1,14 @@
 // Low-resolution fallback for visible necks without resolved fret wires.
 // Work in the same 600 x 450 projection as the close-up tracker.
-export function wideNeck(px,flip){
- return bandFit(px,flip,false)??bandFit(px,flip,true)
+export function wideBoards(px,flip){
+ return [bandFit(px,flip,false),bandFit(px,flip,true)]
+}
+export function wideNeck(px,flip,candidates=wideBoards(px,flip)){
+ for(const board of candidates){
+  const hand=board&&wideHand(px,flip,board)
+  if(hand)return hand
+ }
+ return null
 }
 function bandFit(px,flip,small){
  const warm=(x,y)=>{
@@ -38,9 +45,18 @@ function bandFit(px,flip,small){
  const tip=band.at(-1)[0],span=tip-band[0][0]
  if(span<(small?75:135)||tip>=590||score*step<span*(small ? .58:.46))return null
  const width=band.map(p=>p[2]).sort((a,b)=>a-b)[Math.floor(band.length/2)]
+ const base=band.find(([x],i)=>x>=tip-width*18&&band[i+4]?.[0]-x<=width*2)?.[0]
+ return {m,c,tip,width,small,base}
+}
+function wideHand(px,flip,{m,c,tip,width,small,base}){
+ const Y=x=>Math.round(m*x+c)
+ const warm=(x,y)=>{
+  const i=(y*600+(flip?599-x:x))*4,r=px[i],g=px[i+1],b=px[i+2]
+  return r>56&&r>g*1.26&&r>b*1.42&&g>16
+ }
  // Stop at the broad body, ignoring narrow edges on the picking arm.
  const arm=small?null:wristAxis(px,flip,tip,Y,width)
- const heel=arm?Math.max(0,Math.round(tip-20*width)):band.find(([x],i)=>x>=tip-width*18&&band[i+4]?.[0]-x<=width*2)?.[0]
+ const heel=arm?Math.max(0,Math.round(tip-20*width)):base
  const len=tip-heel
  if(!heel||len/width<9||len<(small?73:125)||small&&(len>143||width>9||warm(tip+5,Y(tip+5))))return null
  const nut=Math.round(tip-.26*len)
