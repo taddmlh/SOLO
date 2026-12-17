@@ -1649,6 +1649,36 @@ tab.onclick=e=>{
  v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();seekPaused(noteSeekTime(timestamps,hit.t,v.duration))
 }
 
+// Always use musical order, including after a seek or a loop restart.
+function drawNoteLink(i,t,dx,dy){
+ const current=events[i]
+ if(!current?.m||current.s<0||t<current.t||t>=current.end)return
+ let j=i-1
+ while(j>=0&&!events[j].m)j--
+ const previous=events[j]
+ if(!previous||previous.s<0)return
+ const x=82+66*previous.f,y=56+40*previous.s
+ const u=82+66*current.f+dx,v=56+40*current.s+dy
+ const repeat=previous.f===current.f&&previous.s===current.s
+ ctx.save()
+ ctx.lineCap='round'
+ // A dark keyline keeps the link legible along a string and on scale dots.
+ for(const [ink,width] of [['#141721',10],['#ff765e',5]]){
+  ctx.strokeStyle=ink;ctx.lineWidth=width
+  ctx.beginPath()
+  if(repeat){
+   ctx.arc(u,v,26,0,2*Math.PI)
+  }else{
+   ctx.moveTo(x,y);ctx.lineTo(u,v)
+  }
+  ctx.stroke()
+  if(!repeat){
+   ctx.beginPath();ctx.arc(x,y,width===10?10:7,0,2*Math.PI)
+   ctx.fillStyle=ink;ctx.fill()
+  }
+ }
+ ctx.restore()
+}
 function draw(e,n,amt=0,t=0){
  let slide=motion(t,e),vibrating=!e?.fixed&&e?.f&&vib[Math.floor(t/.03)]
  let dx=0
@@ -1710,6 +1740,7 @@ function draw(e,n,amt=0,t=0){
    ctx.beginPath();ctx.arc(82+p.f*66,56+p.s*40,14,0,Math.PI*2);ctx.stroke()
   }
  }
+ drawNoteLink(idx,t,dx,dy)
  for(const p of e?.extra||[]){
   const x=82+p.f*66,y=56+p.s*40
   ctx.beginPath();ctx.arc(x,y,19,0,7);ctx.fillStyle='#dfd2ff';ctx.fill()
@@ -1975,7 +2006,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.1'
+const currentModel='27.2'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2235,7 +2266,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.1')return message('SOLO 27.1 is current.')
+ if(live.version==='27.2')return message('SOLO 27.2 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
