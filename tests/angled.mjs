@@ -96,3 +96,27 @@ for(const flip of [0,1]){
  assert.equal(boardTrack([bare],[0],new Set())[0],null)
 }
 console.log('Independent board detection and shot boundaries passed')
+
+import {inlayGrid,stableInlays} from '../js/board.js'
+function croppedMaple(flip,withWires){
+ const px=new Uint8Array(600*450*4)
+ const x=f=>275+12*(1.055**(21-f)-1)/.055
+ const wires=Array.from({length:22},(_,i)=>x(i+1.5))
+ const dots=[21,19,17,15,9,7].map(x)
+ for(let i=240;i<570;i++)for(let y=40;y<270;y++){
+  const h=y-(202-.46*(i-275))
+  if(Math.abs(h)>28)continue
+  const wire=withWires&&wires.some(u=>Math.abs(i-h*.38-u)<1)
+  const marker=dots.some(u=>(i-u)**2+(y-202+.46*(u-275))**2<6)
+  px[(y*600+(flip?599-i:i))*4]=marker||wire?75:248
+ }
+ return px
+}
+for(const flip of [0,1]){
+ const a=inlayGrid(croppedMaple(flip,true),flip)
+ assert.ok(a?.inlays&&Math.abs(a.m+.46)<.03)
+ assert.equal(inlayGrid(croppedMaple(flip,false),flip),null)
+ assert.equal(stableInlays([a,a],[0,0],new Set())[0],a)
+ assert.equal(stableInlays([a,a],[0,1],new Set())[0],null)
+ assert.equal(stableInlays([a,a],[0,0],new Set([1]))[0],null)
+}

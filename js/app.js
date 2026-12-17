@@ -1,4 +1,4 @@
-import {instrumentOnly,boardTrack,handOnBoard} from './board.js'
+import {inlayGrid,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
 import {movieIndex,frameTimes,frameTarget} from './frames.js'
 import {outlineBoard,angledBoard,nutBoard,silhouette,mapleBoard,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
@@ -546,7 +546,7 @@ function shotStatus(d,t){
  
  $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?.outline||d?.[17]?.outline?'Neck silhouette':d?.[17]||d?.[15]?.maple?'Mapped fretboard':d?.[15]?.head?'Nut close-up':d?.[15]?.angled?'Angled neck':d?.[15]?'Wide neck':views[i][1])
  let m=d?.[11]
- $('refConfidence').textContent=d?.[17]?'Board only':d?.[15]?.support?('Estimated · '+d[15].support+' grid samples'):m==='position'?'Held between observations':m==='nut'?'Nut + wires · estimate':d?.[15]?.outline?'Hand · approximate':d?.[15]?.angled?'Fret wires · approximate':d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refConfidence').textContent=d?.[17]?.inlays&&m==='review'?'Inlays · reviewed range':d?.[17]?'Board only':d?.[15]?.support?('Estimated · '+d[15].support+' grid samples'):m==='position'?'Held between observations':m==='nut'?'Nut + wires · estimate':d?.[15]?.outline?'Hand · approximate':d?.[15]?.angled?'Fret wires · approximate':d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
  $('refAudio').textContent=audioMode
 }
 // Detect gradual transitions by comparing both ends of a sliding window.
@@ -828,6 +828,32 @@ function concertAnalysis(offset){
  return d
  })
 }
+// Reviewed positions supply fret numbers but no image coordinates.
+async function mapReviewed(rows,flip){
+ const canvas=document.createElement('canvas')
+ canvas.width=600;canvas.height=450
+ const g=canvas.getContext('2d',{willReadFrequently:true})
+ for(const [start,end] of concertViews){
+  if(start>=v.duration)break
+  const raw=[]
+  $('status').textContent='Mapping reviewed close-ups · '+stamp(start)
+  for(let t=start;t<Math.min(end,v.duration-.01);t+=.1){
+   await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Video seek timed out')),5000)
+    v.onseeked=()=>{clearTimeout(timer);resolve()}
+    v.currentTime=t
+    if(!v.seeking&&v.readyState>=2)v.onseeked()
+   })
+   g.drawImage(v,0,0,600,450)
+   raw.push(inlayGrid(g.getImageData(0,0,600,450).data,flip))
+  }
+  const maps=stableInlays(raw,raw.map(()=>0),new Set())
+  for(let k=Math.ceil(start/.03);k<rows.length&&k*.03<end;k++){
+   const grid=maps[Math.round((k*.03-start)/.1)]
+   if(grid&&!rows[k][7]&&!rows[k][15])rows[k][17]=grid
+  }
+ }
+}
 async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
  if(!fresh&&(demo&&second||dataWasConcert&&concertData)&&$('direction').selectedIndex!==2&&!stem)return concertAnalysis(+$('tune').value/100)
 
@@ -839,7 +865,7 @@ async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
  g.drawImage(v,0,0,600,450)
  return g.getImageData(0,0,600,450).data
  }
- if(!reuse&&dir!==2&&(fresh||!reviewedVideo&&!(demo&&second)))for(let t=.05;t<v.duration-.01;t+=.15){
+ if(!reuse&&dir!==2&&(fresh||!reviewedVideo))for(let t=.05;t<v.duration-.01;t+=.15){
  const pixels=await sample(t),scene=signature(pixels)
  samples.push(t)
  let cut=changedScene(scenes.at(-1),scene)
@@ -849,13 +875,14 @@ async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
  shots.push(shot)
  classic.push(fit)
  boards.push(mapleBoard(pixels,dir))
- other.push({nut:nutBoard(pixels,dir),angle:angledBoard(pixels,dir),
+ other.push({inlays:boards.at(-1)?null:inlayGrid(pixels,dir),nut:nutBoard(pixels,dir),angle:angledBoard(pixels,dir),
   outline:outlineBoard(pixels,dir),bands:wideBoards(pixels,dir)})
  $('status').textContent='Pass 1 · Mapping fretboards '+Math.round(t/v.duration*100)+'%'
  }
  const {ids,mixed}=fades(scenes,shots)
  shots=ids
  const grids=boardTrack(boards,shots,mixed)
+ const cropped=stableInlays(other.map(x=>x.inlays),shots,mixed)
  const fallbackMaps=instrumentOnly(classic,other,shots,mixed,wire)
  // Re-read pixels only after the entire instrument track has been resolved.
  // Keep geometry and small hand estimates, never the decoded movie in RAM.
@@ -1016,7 +1043,7 @@ async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
  for(let i=0;i<rows.length;i++){
   if(!reuse&&!rows[i][15]&&!rows[i][7]){
    const k=clamp(Math.round((i*.03-.05)/.15),0,grids.length-1)
-   const grid=grids[k]??fallbackMaps[k]
+   const grid=grids[k]??cropped[k]??fallbackMaps[k]
    if(grid)rows[i][17]={...grid,flip:dir}
   }
   rows[i][14]=lines(frames[i][3],offset)
@@ -1498,7 +1525,7 @@ async function load(file,re=false,prime=true,saved=null){
  await prepareMedia(url,prime)
  if(generation!==token)return
  $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
- reviewedVideo=!re&&!saved?.fresh&&(demo?second:await matchesReviewedVideo(blob))
+ reviewedVideo=demo?second:await matchesReviewedVideo(blob)
  $('status').textContent=reviewedVideo?'Matching reviewed positions…':demo&&!re?'Loading fretboard…':'Locating close-ups…'
  if(saved){
  $('shapes').checked=saved.shapes??true;data=saved.data;views=saved.views;audioMode=saved.audioMode
@@ -1515,7 +1542,7 @@ async function load(file,re=false,prime=true,saved=null){
  // A fresh scan can fail under stage lighting. Retain verified positions
  // for this recording only, without inventing any image coordinates.
  const fallback=re&&!reuse&&prior?.dataWasConcert&&!data.some(r=>r[7]||r[15])
- const restorePositions=(reviewedVideo||fallback)&&$('direction').selectedIndex!==2&&!data.some(r=>r[11]==='review')
+ const restorePositions=((reviewedVideo&&(!re&&!saved?.fresh||!data.some(r=>r[7]||r[15])))||fallback)&&$('direction').selectedIndex!==2&&!data.some(r=>r[11]==='review')
  if(restorePositions){
   applyReviewedPositions(data)
   if(saved?.baseline?.data){
@@ -1523,6 +1550,10 @@ async function load(file,re=false,prime=true,saved=null){
    indexShots(saved.baseline.data,true)
    fillGaps(saved.baseline.data,true)
   }
+ }
+ if(reviewedVideo&&!reuse&&$('direction').selectedIndex===0&&(!saved||!data.some(r=>r[17]?.inlays))){
+  try{await mapReviewed(data,$('direction').selectedIndex)}
+  catch(err){console.warn('Close-up map incomplete',err)}
  }
  dataWasConcert=data.some(r=>r[11]==='review')
  indexShots(saved&&!restorePositions?data.map(d=>d.slice()):data,dataWasConcert)
@@ -1616,7 +1647,7 @@ let hasMap=false,freshStudy=false,trackSaved=false,trackDirection=0
 function drawOverlay(t){
  const hint=$('mapNote'),row=data[Math.floor(t/.03)]
  const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
-  row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
+  row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
  hint.hidden=!$('showmap').checked||!explanation
  if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
  oc.clearRect(0,0,600,450)
@@ -1646,17 +1677,24 @@ function drawOverlay(t){
    oc.restore();return
   }
   for(const h of [0,width])line(point(heel,h),point(nut,h))
-  for(const x of wires)line(point(x,0),point(x,width))
+  for(const x of wires.slice((boardMap.first||1)-1))line(point(x,0),point(x,width))
   oc.setLineDash([])
   oc.font='bold 9px monospace';oc.textAlign='center'
   for(const f of boardMap.partial?[]:[3,5,7,9,12,15,17]){
+   if(f<=(boardMap.first||0))continue
    if(!wires[f-1])break
    const [x,y]=point((wires[f-2]+wires[f-1])/2,-13)
    oc.fillStyle='#101820dc';oc.fillRect(x-7,y-7,14,12)
    oc.fillStyle='white';oc.fillText(f,x,y+2)
   }
   oc.strokeStyle='#ffbf77';oc.lineWidth=2
-  if(!boardMap.partial||boardMap.head)line(point(nut,0),point(nut,width))
+  if(boardMap.inlays&&d[11]==='review'&&d[4]>boardMap.first){
+   const a=wires[d[4]-2],b=wires[d[5]-1]
+   oc.fillStyle='#8df6ce38';oc.beginPath()
+   for(const [x,h] of [[a,0],[a,width],[b,width],[b,0]])oc.lineTo(...point(x,h))
+   oc.closePath();oc.fill();oc.strokeStyle='#8df6ce';line(point(a,0),point(a,width));line(point(b,0),point(b,width))
+  }
+  if(!boardMap.inlays&&(!boardMap.partial||boardMap.head))line(point(nut,0),point(nut,width))
   oc.setLineDash([])
   if(hand!=null){
    const a=index===1?nut:wires[index-2],b=wires[index+2]
@@ -2077,7 +2115,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.6',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.7',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2108,7 +2146,16 @@ $('run').onclick=()=>load(null,true);$('reset').onclick=()=>{second=false;load()
 $('second').onclick=()=>{second=true;load()}
 $('retry').onclick=()=>load(lastFile)
 let activeWorker,separating=false,studyTitle,studyKey,outputUrl,isolated,region,baseline,workerCancel
-const message=t=>{$('message').hidden=!t;$('message').textContent=t}
+let noticeTimeout
+const message=t=>{
+ const box=$('message')
+ clearTimeout(noticeTimeout)
+ box.classList.remove('notice');box.hidden=!t;box.textContent=t
+ if(t&&/^SOLO .* is current/.test(t)){
+  box.classList.add('notice')
+  noticeTimeout=setTimeout(()=>{box.hidden=true},2500)
+ }
+}
 const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.message||String(e))}}
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
@@ -2130,7 +2177,7 @@ function restoreResult(r){
  displayPattern(r.pattern);layoutTab();editing=false;dirty=true;idx=-1
 }
 function trackingControls(){
- const available=hasMap||dataWasConcert
+ const available=hasMap
  $('storeTrack').disabled=!data.length||showingPrevious
  $('reuse').disabled=!available||showingPrevious||trackDirection!==$('direction').selectedIndex||trackDirection===2
  if($('reuse').disabled)$('reuse').checked=false
@@ -2188,7 +2235,7 @@ async function saveStudy(copy=false){
  let name=studyTitle||(demo?'Study '+(second?'2':'1'):blob.name||'Video')
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.6',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.7',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2378,7 +2425,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.6')return message('SOLO 25.6 is current.')
+ if(live.version==='25.7')return message('SOLO 25.7 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

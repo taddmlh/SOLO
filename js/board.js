@@ -129,3 +129,68 @@ export function instrumentOnly(classic,other,shots,mixed,wire){
   return null
  })
 }
+
+// A cropped, light fretboard can still show the four single dots at
+// 21/19/17/15, the octave gap and the next single dots at 9/7.
+// Work in red-channel contrast so amber stage light preserves detail.
+export function inlayGrid(px,flip=0){
+ const red=(x,y)=>px[4*(600*Math.round(y)+(flip?599-Math.round(x):Math.round(x)))]
+ const dots=[]
+ for(let y=12;y<438;y++)for(let x=12;x<588;x++){
+  const v=red(x,y)
+  if(v>170||v<10||red(x,y-4)<v+54||red(x,y+4)<v+54)continue
+  let n=0
+  for(const [a,b] of [[4,0],[-4,0],[3,3],[-3,-3],[3,-3],[-3,3]])if(red(x+a,y+b)>v+54)n++
+  if(n<5)continue
+  if([-1,1].some(s=>[1,2,3,4].some(k=>red(x+s*k,y+s*5)<v+37)))continue
+  const d=dots.find(d=>Math.abs(d.x-x)<5&&Math.abs(d.y-y)<5)
+  if(!d)dots.push({x,y,v})
+  else if(d.v>v)Object.assign(d,{x,y,v})
+  if(dots.length>80)return null
+ }
+ let best=null,score=0
+ for(const a of dots)for(const b of dots){
+  const span=b.x-a.x,m=(b.y-a.y)/span
+  if(span<49||span>200||Math.abs(m)>1.1)continue
+  const c=a.y-m*a.x
+  const near=x=>dots.find(p=>Math.abs(p.x-x)<4.5&&Math.abs(p.y-m*p.x-c)<3.5)
+  for(let q=1.03;q<1.09;q+=.002){
+   const x=f=>a.x+span*(q**(21-f)-1)/(q**6-1)
+   if(!near(x(19))||!near(x(17)))continue
+   const extra=[9,7,5,3].filter(f=>near(x(f)))
+   if(!extra.length)continue
+   const width=(x(20)-a.x)*4.6,lean=-m/(1+m*m)
+   const wires=Array.from({length:22},(_,i)=>x(i+1.5))
+   let hits=0
+   for(let f of [16,17,18,19,20,21]){
+    const u=wires[f-1]
+    let contrast=0
+    for(let y=-.32*width;y<.4*width;y+=3){
+     const X=u+y*lean,Y=m*X+c+y
+     contrast+=Math.max(red(X-4,Y),red(X+4,Y))-Math.min(red(X-1,Y),red(X,Y),red(X+1,Y))
+    }
+    if(contrast>width*6)hits++
+   }
+   const quality=hits+extra.length*3-extra.reduce((v,f)=>v+Math.abs(x(f)-near(x(f)).x)*.25,0)
+   if(hits<4||quality<=score)continue
+   score=quality
+   const first=Math.max(1,extra.at(-1)-1)
+   best={heel:wires[21],nut:wires[first-1],m,c,width,lean,wires,first,inlays:true,flip}
+  }
+ }
+ return best
+}
+
+// Compare the same fret across frames even when the crop changes.
+export function stableInlays(grids,shots,mixed){
+ return grids.map((a,i)=>{
+  if(!a||mixed.has(i))return null
+  const similar=j=>{
+   const b=grids[j]
+   return b&&shots[i]===shots[j]&&!mixed.has(j)&&Math.abs(a.m-b.m)<.105&&
+    Math.abs(a.width-b.width)<8&&Math.abs(a.wires[8]-b.wires[8])<22&&
+    Math.abs(a.c-b.c+350*(a.m-b.m))<20
+  }
+  return similar(i-1)||similar(i+1)?a:null
+ })
+}
