@@ -850,7 +850,8 @@ async function mapReviewed(rows,flip){
   const maps=stableInlays(raw,raw.map(()=>0),new Set())
   for(let k=Math.ceil(start/.03);k<rows.length&&k*.03<end;k++){
    const grid=maps[Math.round((k*.03-start)/.1)]
-   if(grid&&!rows[k][7]&&!rows[k][15])rows[k][17]=grid
+   if(rows[k][7]||rows[k][15])continue
+   if(grid||rows[k][17]?.inlays)rows[k][17]=grid??null
   }
  }
 }
@@ -1551,7 +1552,7 @@ async function load(file,re=false,prime=true,saved=null){
    fillGaps(saved.baseline.data,true)
   }
  }
- if(reviewedVideo&&!reuse&&$('direction').selectedIndex===0&&(!saved||!data.some(r=>r[17]?.inlays))){
+ if(reviewedVideo&&!reuse&&$('direction').selectedIndex===0&&(!saved||!data.some(r=>r[17]?.wireFit===2))){
   try{await mapReviewed(data,$('direction').selectedIndex)}
   catch(err){console.warn('Close-up map incomplete',err)}
  }
@@ -2115,7 +2116,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.7',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.8',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2235,7 +2236,7 @@ async function saveStudy(copy=false){
  let name=studyTitle||(demo?'Study '+(second?'2':'1'):blob.name||'Video')
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.7',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.8',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2425,7 +2426,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.7')return message('SOLO 25.7 is current.')
+ if(live.version==='25.8')return message('SOLO 25.8 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

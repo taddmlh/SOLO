@@ -98,7 +98,7 @@ for(const flip of [0,1]){
 console.log('Independent board detection and shot boundaries passed')
 
 import {inlayGrid,stableInlays} from '../js/board.js'
-function croppedMaple(flip,withWires){
+function croppedMaple(flip,withWires,hidden=false){
  const px=new Uint8Array(600*450*4)
  const x=f=>275+12*(1.055**(21-f)-1)/.055
  const wires=Array.from({length:22},(_,i)=>x(i+1.5))
@@ -106,6 +106,7 @@ function croppedMaple(flip,withWires){
  for(let i=240;i<570;i++)for(let y=40;y<270;y++){
   const h=y-(202-.46*(i-275))
   if(Math.abs(h)>28)continue
+  if(hidden&&i>381&&i<490)continue
   const wire=withWires&&wires.some(u=>Math.abs(i-h*.38-u)<1)
   const marker=dots.some(u=>(i-u)**2+(y-202+.46*(u-275))**2<6)
   px[(y*600+(flip?599-i:i))*4]=marker||wire?75:248
@@ -119,4 +120,12 @@ for(const flip of [0,1]){
  assert.equal(stableInlays([a,a],[0,0],new Set())[0],a)
  assert.equal(stableInlays([a,a],[0,1],new Set())[0],null)
  assert.equal(stableInlays([a,a],[0,0],new Set([1]))[0],null)
+}
+
+for(const flip of [0,1]){
+ const map=inlayGrid(croppedMaple(flip,true,true),flip)
+ for(const fret of [7,8,12,16,19,21]){
+  const expected=275+12*(1.055**(20.5-fret)-1)/.055
+  assert.ok(Math.abs(map.wires[fret-1]-expected)<2,'Wire fit across occluded frets '+fret)
+ }
 }

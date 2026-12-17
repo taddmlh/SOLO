@@ -153,29 +153,48 @@ export function inlayGrid(px,flip=0){
   const span=b.x-a.x,m=(b.y-a.y)/span
   if(span<49||span>200||Math.abs(m)>1.1)continue
   const c=a.y-m*a.x
-  const near=x=>dots.find(p=>Math.abs(p.x-x)<4.5&&Math.abs(p.y-m*p.x-c)<3.5)
+  const near=x=>dots.find(p=>Math.abs(p.x-x)<4.5&&Math.abs(p.y-m*p.x-c)<7)
   for(let q=1.03;q<1.09;q+=.002){
    const x=f=>a.x+span*(q**(21-f)-1)/(q**6-1)
    if(!near(x(19))||!near(x(17)))continue
    const extra=[9,7,5,3].filter(f=>near(x(f)))
    if(!extra.length)continue
-   const width=(x(20)-a.x)*4.6,lean=-m/(1+m*m)
+   const far=near(x(extra.at(-1)))
+   // A small error in the line through the four body-side dots grows
+   // across the hand. Refit the axis using the most distant visible dot.
+   const slope=(far.y-a.y)/(far.x-a.x),intercept=a.y-slope*a.x
+   const width=(x(20)-a.x)*4.6,lean=-slope/(1+slope*slope)
    const wires=Array.from({length:22},(_,i)=>x(i+1.5))
-   let hits=0
-   for(let f of [16,17,18,19,20,21]){
+   const first=Math.max(1,extra.at(-1)-1)
+   // Sample across the full length of each wire. A dark dot alone
+   // cannot explain sustained contrast on both sides of the hand.
+   let hits=0,quality=extra.length
+   for(let f=first;f<=21;f++){
+    if(f>10&&f<14)continue
     const u=wires[f-1]
-    let contrast=0
-    for(let y=-.32*width;y<.4*width;y+=3){
-     const X=u+y*lean,Y=m*X+c+y
-     contrast+=Math.max(red(X-4,Y),red(X+4,Y))-Math.min(red(X-1,Y),red(X,Y),red(X+1,Y))
+    if(u<10||u>589)continue
+    let peak=0,shift=0
+    for(let dx=-3;dx<=3;dx++){
+     let contrast=0,count=0
+     for(let h=-.37*width;h<=.37*width;h+=3){
+      const X=Math.round(u+dx+h*lean),Y=Math.round(slope*X+intercept+h)
+      if(X<5||X>=595||Y<0||Y>=450)continue
+      const l=(Y*600+(flip?599-X:X))*4
+      const left=px[l-16]+px[l-15],right=px[l+16]+px[l+17]
+      contrast+=Math.min(left,right)-px[l]-px[l+1]
+      count++
+     }
+     const value=contrast/count-3*Math.abs(dx)
+     if(count>=6&&value>peak){peak=value;shift=dx}
     }
-    if(contrast>width*6)hits++
+    if(peak<26)continue
+    if(f>=16)hits++
+    quality+=Math.min(1,peak/55)*(1-.18*Math.abs(shift))
+    wires[f-1]+=shift*.8
    }
-   const quality=hits+extra.length*3-extra.reduce((v,f)=>v+Math.abs(x(f)-near(x(f)).x)*.25,0)
    if(hits<4||quality<=score)continue
    score=quality
-   const first=Math.max(1,extra.at(-1)-1)
-   best={heel:wires[21],nut:wires[first-1],m,c,width,lean,wires,first,inlays:true,flip}
+   best={heel:wires[21],nut:wires[first-1],m:slope,c:intercept,width,lean,wires,first,inlays:true,wireFit:2,flip}
   }
  }
  return best
