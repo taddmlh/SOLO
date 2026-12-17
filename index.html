@@ -34,8 +34,44 @@ body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
 .steppers button:nth-child(n+3){color:#8df6ce}
 .steppers button:active{background:#394958}
 @media(min-width:701px) and (max-width:840px){.steppers{grid-template-columns:repeat(2,1fr)}}
+
+.player{min-width:0}
+.seekline{display:flex;gap:10px;align-items:center;height:34px;padding:0 5px}
+#quickTime{font-size:13px;color:#c3cedd}
+#quickSeek{flex:1;min-width:0;margin:0;height:34px;touch-action:none;cursor:pointer}
+#recent .row button:first-child{flex:1;min-width:0;text-align:left;max-width:none}
+@media(min-width:721px){
+ main{padding-block:6px}header{margin-bottom:6px}
+ section{row-gap:4px}section>article{padding:3px 12px 8px}
+ article label{padding:4px 9px}
+ .tabhead{margin-top:2px;padding-top:2px}
+ #board{height:clamp(126px,17vh,196px)}
+ #harmony{height:32px!important;margin-top:2px!important}
+ #tablature{height:clamp(110px,13vh,152px);margin:2px 0}
+}
+@media(min-width:721px) and (max-height:980px){
+ header button,header label{padding-block:6px}main{padding-block:3px}
+ aside{gap:2px;padding:8px}aside .row{margin-top:2px!important}
+ #note{display:inline-block;font-size:33px;line-height:38px;height:38px;vertical-align:middle}
+ #pos{display:inline-block;vertical-align:middle;font-size:16px;margin-left:10px}
+ #guess{margin-top:1px!important}
+ #guess,#alternative,#info,#status,#range,#bend{height:18px;line-height:18px;font-size:12px}
+ #reference{margin:1px 0}
+ #board{height:clamp(110px,15.3vh,141px)}
+ .tabhead{border:0;padding:0}
+ #harmony{height:26px!important}
+ article label{padding:2px 7px}
+ #tablature{height:110px}
+ section>article{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:16px}
+ article>*{grid-column:1/-1;min-width:0}
+ article .tabhead:has(#nowChord){grid-row:4;grid-column:1}
+ article .tabhead:has(#nowChord) small{display:none}
+ article .tabhead:has(#shapes){grid-row:4;grid-column:2}
+ #nowChord{max-width:105px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+}
 </style>
-<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 25.5</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
+<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 25.6</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
 <div id=message role=status hidden></div>
 <section class=tray id=shelf hidden><div class=row><b>On this device</b><button id=store>Save study</button><button id=storeTrack disabled>Save a copy</button><label>Import studies<input hidden type=file id=pack accept=".html,text/html"></label></div>
 <p>Every study includes its video, transcription and movement analysis. Save a copy keeps a separate version. Turn off Reuse tracking to rescan the video. To load both original studies, choose your copy of SOLO.html (v23).</p><div id=recent></div></section>
@@ -46,8 +82,8 @@ body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
 <details><summary>Model storage</summary><p>For offline setup, select the <a href="https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/0c850a01007f48d94900b21b49a0d0ae1a17239f/htdemucs_6s.onnx">pinned ONNX file</a> before separating. The first run saves the verified model on this device.</p><input type=file id=weights accept=".onnx"><button id=forget>Clear cached model</button></details>
 </section>
 <div id=boot style="padding:12px;background:#382e21;color:#ffdbac">If this message stays visible, the preview has not started SOLO. Serve this project over HTTPS or localhost.</div><div id=notice hidden role=alert style="padding:12px;color:#ffce94"><span id=problem></span> <button id=retry>Retry</button></div>
-<section><div class="stage"><video id=v playsinline preload="auto" webkit-playsinline></video><canvas id=pausedFrame hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#07080a;border-radius:14px;pointer-events:none"></canvas><canvas id=overlay width=600 height=450></canvas><label class=mapbutton><input id=showmap type=checkbox> Fret map</label><small hidden id=mapNote style="position:absolute;left:8px;top:46px;max-width:90%;padding:4px 8px;background:#101820e6;color:#ffdc95;font-size:12px;border-radius:6px"></small><button hidden id=compare style="position:absolute;right:8px;top:8px;font-size:12px;padding:7px 10px"></button></div><aside><div><small id=status>Waiting for player</small></div><div><small>ESTIMATED LEAD</small><div><h1 id=note>—</h1><span id=pos></span></div><div id=reference><b id=refId>#—</b><time id=refTime>00:00.000</time><button id=debug aria-expanded=false aria-controls=diagnosis>Debug</button></div><div id=diagnosis hidden>
-<div>Analysis v25.5<span id=refStudy></span></div>
+<section><div class="player"><div class="stage"><video id=v playsinline preload="auto" webkit-playsinline></video><canvas id=pausedFrame hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#07080a;border-radius:14px;pointer-events:none"></canvas><canvas id=overlay width=600 height=450></canvas><label class=mapbutton><input id=showmap type=checkbox> Fret map</label><small hidden id=mapNote style="position:absolute;left:8px;top:46px;max-width:90%;padding:4px 8px;background:#101820e6;color:#ffdc95;font-size:12px;border-radius:6px"></small><button hidden id=compare style="position:absolute;right:8px;top:8px;font-size:12px;padding:7px 10px"></button></div><div class="seekline"><input id=quickSeek type=range min=0 max=1 step=0.001 value=0 disabled aria-label="Seek video"><time id=quickTime>0:00.00</time></div></div><aside><div><small id=status>Waiting for player</small></div><div><small>ESTIMATED LEAD</small><div><h1 id=note>—</h1><span id=pos></span></div><div id=reference><b id=refId>#—</b><time id=refTime>00:00.000</time><button id=debug aria-expanded=false aria-controls=diagnosis>Debug</button></div><div id=diagnosis hidden>
+<div>Analysis v25.6<span id=refStudy></span></div>
 <div>Note start<span id=refStart></span></div>
 <div>Detected pitch<span id=refHz></span></div>
 <div>Camera<span id=refCamera></span></div><div>Hand confidence<span id=refConfidence></span></div><div>Audio pass<span id=refAudio></span></div><div>Hand position<span id=refHand></span></div>
@@ -66,7 +102,7 @@ body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
 <input id=stem type=file accept="audio/*,.wav,.m4a,.mp3" style="max-width:100%"><button id=clearStem>Clear stem</button></div>
 <div class=row style="margin:12px 0">Jump to shot <select id=shots aria-label="Jump to camera shot"></select> Imported audio <select id=band aria-label="Imported audio"><option>Full band</option><option>Solo</option></select></div>
 <p>In Full band, fresh notes require stronger evidence than continuations. After a detection, the original mix can sustain the pitch through a quiet bend. Gaps of up to 60 ms may be interpolated. Small bends in tab use t for whole tones, e.g. 13b0.25t. Full band favours centred, sustained lead sounds and checks for quieter bends. Mono clips use pitch and harmonic tracking alone. Choose Solo and reanalyse for a solo instrument or a guitar panned to one side. A supplied stem takes priority. The built-in studies use prepared audio. Shot labels and hand confidence are estimates. During a suspected dissolve the previous range is held. Study 2 combines detected transitions with reviewed camera angles.</p>
-<div class=row>Low cut <select id=cut><option>80</option><option>140</option><option selected>185</option><option>240</option></select>Hz · Tuning offset <input id=tune type=number min=-100 max=100 value=40 style="width:65px"> cents
+<div class=row>Lead low cut <select id=cut><option>80</option><option>140</option><option selected>185</option><option>240</option></select>Hz · Tuning offset <input id=tune type=number min=-100 max=100 value=40 style="width:65px"> cents
 <select id=direction><option>Nut on right</option><option>Nut on left</option><option>Audio only</option></select><label><input type=checkbox id=reuse disabled> Reuse tracking</label><button id=run>Reanalyse</button><button id=save>Export CSV</button><button id=chordExport disabled>Chord CSV</button></div>
 <p>For Study 1 the pitch grid is shifted up 40 cents to match sustained notes. For new clips it defaults to zero. Reanalysis starts a new result. Save the current study to keep corrections before closing. Tab uses a playhead and variable spacing for readability. A question mark indicates an unresolved pitch. Bend targets are rounded to the nearest fret. Matching copies of the included recording use its predecoded soundtrack. All processing stays on this device.</p></details></main>
 <script type="module" src="./js/app.js"></script>

@@ -425,3 +425,34 @@ export function bridgePitch(a,e,b,rows){
  return open.map((o,s)=>({s,f:e.m-12-o})).filter(p=>near(p.f))
   .sort((x,y)=>Math.abs(x.s-a.s)+Math.abs(x.s-b.s)-Math.abs(y.s-a.s)-Math.abs(y.s-b.s))[0]
 }
+
+// Look below the lead filter only during a rest. A thumb over the edge
+// alone is common and cannot identify a pluck.
+export function thumbBass(ms,rows){
+ const hits=new Map()
+ for(let i=0;i<ms.length;i++){
+  const peak=rows[i][14]?.[0]
+  if(ms[i]||!peak||peak[0]<41||peak[0]>55||peak[1]<300)continue
+  const [m,level]=peak,f=m-40
+  if(rows.slice(Math.max(0,i-4),i).some(r=>r[14]?.some(p=>p[0]===m&&p[1]>level*.32)))continue
+  let j=i,partials=0
+  while(j<ms.length&&!ms[j]&&j-i<24){
+   const r=rows[j],p=r[14]?.[0]
+   if(p?.[0]!==m||p[1]<level*.09||(!r[6]&&r[4]!=null&&(f<r[4]||f>r[5])))break
+   if(p[2])partials++
+   j++
+  }
+  if(j-i<5||partials<3)continue
+  const support=rows.slice(Math.max(0,i-5),Math.min(i+16,j+5)).filter(r=>{
+   const b=r[15]
+   if(!b?.maple||b.heldGrid||b.thumb==null||f<b.index||f>b.index+3)return false
+   const right=b.wires[f-2]??b.nut,left=b.wires[f-1]
+   return Math.abs(b.thumb-(right+left)/2)<1.65*(right-left)
+  })
+  if(support.length<3)continue
+  const lo=support[0][15].index
+  for(let k=i;k<j;k++){ms[k]=m;hits.set(k,lo)}
+  i=j-1
+ }
+ return hits
+}

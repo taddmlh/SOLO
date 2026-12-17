@@ -57,3 +57,15 @@ const harmony=['D','F♯m','G','A','D'].map((label,i)=>({label,start:i,end:i+1})
 assert.equal(keyFit(keyRows,harmony).root,2)
 assert.equal(keyFit(keyRows,harmony.slice(0,1)),null)
 console.log('Position and key checks passed')
+
+import {thumbBass} from '../js/shapes.js'
+{
+ const rows=Array.from({length:12},(_,i)=>({6:true,14:i<6?[[49,800,true]]:[],15:i<5?null:{maple:true,index:9,thumb:315,wires:Array.from({length:15},(_,k)=>395-k*10)}}))
+ const silence=()=>Array(12).fill(0)
+ const ms=silence()
+ assert.equal(thumbBass(ms,rows).get(0),9)
+ assert.deepEqual(ms.slice(0,7),[49,49,49,49,49,49,0])
+ assert.equal(thumbBass(silence(),rows.map(r=>({...r,15:null}))).size,0)
+ assert.equal(thumbBass(silence(),rows.map(r=>({...r,14:[[49,800,false]]}))).size,0)
+ assert.equal(thumbBass(ms,rows).size,0)
+}
