@@ -214,3 +214,34 @@ assert.ok(glints.partial&&glints.heel>=309&&glints.nut<=455)
 assert.equal(glintGrid(new Uint8Array(light.length),186,slope),null)
 assert.equal(instrumentOnly([], [{glints},{glints}], [0,1],new Set())[0],null)
 assert.equal(instrumentOnly([], [{glints},{glints}], [0,0],new Set())[0],glints)
+
+import {fitEdges} from '../js/board.js'
+for(const flip of [0,1]){
+ const pixels=new Uint8Array(600*450*4)
+ const full=Array.from({length:18},(_,i)=>470-10*i)
+ const raw={heel:300,nut:470,m:-.4,c:330,width:44,lean:.3,glints:true,
+  wires:full.filter((_,i)=>i!==7&&i!==8)}
+ for(let x=300;x<500;x++)for(let y=80;y<300;y++){
+  const h=y-(308-.4*x),w=75-.21*(x-300)
+  if(h<0||h>=w)continue
+  const u=x-h*.3
+  const dot=Math.abs(u-355)<2.8&&(Math.abs(h/w-.25)<.07||Math.abs(h/w-.78)<.07)
+   ||Math.abs(u-325)<2.8&&Math.abs(h/w-.5)<.07
+  pixels[4*(y*600+(flip?599-x:x))]=dot?30:170
+ }
+ const grid=fitEdges(raw,pixels,flip)
+ assert.deepEqual(grid.wires,full)
+ assert.deepEqual(grid.inferred,[7,8])
+ assert.equal(grid.twelve,11)
+ assert.ok(Math.abs(grid.edge.slope+.21)<.025)
+ for(const x of [310,410,470]){
+  const [u,y]=overlayPoint({...grid,flip},x,44)
+  const column=flip?599-u:u
+  assert.ok(Math.abs(y-(308-.4*column+75-.21*(column-300)))<2)
+ }
+ const sample=[{glints:grid},{},{glints:grid}]
+ assert.ok(instrumentOnly([],sample,[1,1,1],new Set())[1].heldGrid)
+ assert.equal(instrumentOnly([],sample,[1,1,2],new Set())[1],null)
+ assert.equal(instrumentOnly([],sample,[1,1,1],new Set([1]))[1],null)
+ assert.equal(fitEdges(raw,new Uint8Array(pixels.length),flip).twelve,undefined)
+}

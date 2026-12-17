@@ -107,12 +107,44 @@ export function instrumentOnly(classic,other,shots,mixed,wire){
   if(mixed.has(i))return null
   const adjacent=[]
   for(let j=i-2;j<=i+2;j++)if(j!==i&&shots[i]===shots[j]&&!mixed.has(j))adjacent.push(j)
-  const g=observation.glints
+  const before=other[i-1]?.glints,after=other[i+1]?.glints
+  let g=observation.glints
+  const same=j=>shots[j]===shots[i]&&!mixed.has(j)
+  // Cropping changes the endpoints. Confirm the shared portion directly.
+  const aligned=(a,b)=>a.wires.filter((x,k)=>!a.inferred?.includes(k)&&
+    b.wires.some((y,l)=>!b.inferred?.includes(l)&&Math.abs(y-x)<2.6)).length>=7
+  // Only bridge a single missed measurement with a near-static pose
+  // on both sides. Never propagate through a cut or cross-fade.
+  if(!g&&same(i-1)&&same(i+1)&&before?.edge&&after?.edge&&
+     Math.abs(before.m-after.m)<.035&&aligned(before,after)&&
+     Math.abs(before.c-after.c+350*(before.m-after.m))<5&&
+     Math.abs(before.edge.slope-after.edge.slope)<.055){
+   g={...before,heldGrid:true}
+  }
   if(g&&adjacent.some(j=>{
    const b=other[j].glints
    return b&&Math.abs(g.m-b.m)<.09&&Math.abs(g.c-b.c+350*(g.m-b.m))<12&&
     Math.abs(g.heel-b.heel)<24&&Math.abs(g.width-b.width)<7
-  }))return g
+  })){
+   if(!g.edge)return g
+   const votes=[]
+   for(const sign of [-1,1])for(let n=1;n<=4;n++){
+    const j=i+sign*n
+    if(!same(j)||!other[j])break
+    const ref=other[j].glints
+    if(ref?.twelve==null||Math.abs(ref.m-g.m)>.08||
+       Math.abs(ref.c-g.c+350*(ref.m-g.m))>10)continue
+    const drift=g.nut-ref.nut
+    if(Math.abs(drift)>5&&!aligned(g,ref))continue
+    const x=ref.wires[ref.twelve]+(Math.abs(drift)<=5?drift:0)
+    const k=g.wires.findIndex(u=>Math.abs(u-x)<3.6)
+    if(k>=0&&k+1<g.wires.length)votes.push(k)
+   }
+   const k=g.twelve??votes[0]
+   if(k!=null&&votes.every(v=>v===k)&&(g.twelve!=null||votes.length>=2))
+    return {...g,anchor:k}
+   return g
+  }
   const a=classic[i]
   if(a?.fit>=220&&a.score>=6&&a.D>=7&&adjacent.filter(j=>{
    const b=classic[j]
@@ -408,7 +440,8 @@ export function guitarModel(){
 
 // Inlay and heel detectors measure x at the neck centre. Older maple
 // and outline grids use the top edge. Heights here start at the top.
-export function overlayPoint({inlays,width,lean,m,c,flip},x,h){
+export function overlayPoint({inlays,width,lean,m,c,flip,edge,heel},x,h){
+ if(edge)h*= (edge.height+edge.slope*(x-heel))/(width*(1-edge.slope*lean))
  const u=x+(h-(inlays?width/2:0))*lean
  return [flip?599-u:u,m*u+c-width/2+h]
 }
@@ -461,4 +494,93 @@ export function glintGrid(lum,Y,m){
   }
  }
  return best
+}
+
+// Work in screen columns relative to the measured bass edge. A projected
+// straight treble edge has a linear offset from it, even under perspective.
+export function fitEdges(board,px,flip){
+ if(!board)return null
+ const {m,c,width,heel,nut,lean,wires}=board
+ const span=nut-heel,top=x=>m*x+c-width/2
+ const at=(x,y)=>4*(600*Math.round(y)+(flip?599-Math.round(x):Math.round(x)))
+ if(span<95)return board
+ const samples=[]
+ for(let x=Math.ceil(heel+span*.18);x<nut+width*lean;x+=2){
+  if(x<2||x>=598)continue
+  const t=(x-heel)/span
+  let best=0,h=0
+  for(let d=Math.round(width*(1.15-t*.42));d<=width*(1.96-.81*t);d++){
+   const y=Math.round(top(x))+d
+   if(y<6||y>=444)continue
+   const i=at(x,y),inside=px[i-7200],outside=px[i+7200]
+   if(inside<83||outside>100||px[i+12000]>110)continue
+   const contrast=Math.min(inside,px[i-12000])-Math.max(outside,px[i+12000])
+   const score=contrast+Math.min(55,px[i-2400]-px[i+2400])
+   if(contrast>44&&score>best){best=score;h=y-top(x)}
+  }
+  if(best)samples.push({x,h})
+ }
+ let best=0,edge
+ for(const a of samples)for(const b of samples){
+  if(b.x-a.x<span*.37)continue
+  const slope=(b.h-a.h)/(b.x-a.x),height=a.h-slope*(a.x-heel)
+  if(slope>0||slope<-.33||height<width*1.04||height>width*2.15||
+     height+slope*span<width*.64||height+slope*span>width*1.3)continue
+  let left=0,right=0,quality=0
+  for(const s of samples){
+   const error=Math.abs(height+slope*(s.x-heel)-s.h)
+   if(error>3)continue
+   if(s.x<heel+span*.55)left++
+   if(s.x>heel+span*.74)right++
+   quality+=1-error/4
+  }
+  if(left>=4&&right>=4&&quality>best){edge={height,slope};best=quality}
+ }
+ // Fill only interior gaps bounded by measured wires. Use local spacing
+ // on each side to avoid extrapolating into the headstock.
+ const gaps=wires.slice(1).map((x,i)=>wires[i]-x)
+ const projected=[wires[0]],inferred=[]
+ for(let i=0;i<gaps.length;i++){
+  const local=gaps.slice(Math.max(0,i-4),i+5).filter(g=>g>0&&g<width*.34)
+  const n=Math.round(gaps[i]/median(local))
+  if(i>0&&i<gaps.length-1&&local.length>=3&&n>=2&&n<=3&&
+     Math.abs(gaps[i]/n-median(local))<1.55){
+   for(let k=1;k<n;k++){
+    inferred.push(projected.length)
+    projected.push(wires[i]-gaps[i]*k/n)
+   }
+  }
+  projected.push(wires[i+1])
+ }
+ const fit={...board,edge,wires:projected,inferred}
+ if(!edge)return fit
+ // Inlays sit between wires. Require two separate dark spots inside
+ // the same cell plus another dot three frets away on the body side.
+ const profiles=projected.slice(1).map((x,j)=>{
+  const mid=(x+projected[j])/2
+  return Array.from({length:41},(_,k)=>{
+   const [u,y]=overlayPoint(fit,mid,width*k/40)
+   if(u<2||u>597||y<0||y>449)return NaN
+   const i=at(u,y)
+   return (px[i-4]+px[i]+px[i+4])/3
+  })
+ })
+ function dot(row,position){
+  let contrast=0
+  if(!row)return 0
+  for(let k=position-2;k<=position+2;k++){
+   const centre=(row[k-1]+2*row[k]+row[k+1])/4
+   const wood=Math.min(row[k-6],row[k+6])
+   if(wood>105&&centre<125)contrast=Math.max(contrast,wood-centre)
+  }
+  return contrast
+ }
+ const matches=[]
+ for(let j=0;j+3<profiles.length;j++){
+  const row=profiles[j]
+  if(dot(row,10)>38&&dot(row,31)>25&&dot(profiles[j+3],21)>40&&
+     row[20]>120&&!inferred.includes(j)&&!inferred.includes(j+1))matches.push(j)
+ }
+ if(matches.length===1)fit.twelve=matches[0]
+ return fit
 }

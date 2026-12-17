@@ -1,4 +1,4 @@
-import {glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
+import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
 import {seekSample,movieIndex,frameTimes,frameTarget,noteTarget,frameIndex,stampNotes,noteSeekTime} from './frames.js'
 import {outlineBoard,angledBoard,nutBoard,silhouette,mapleBoard,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
@@ -123,7 +123,7 @@ function locate(px,flip,prev,observed){
  }
  if(sum>best){best=sum;Y=y;S=s}
  }
- if(observed&&best>=900)observed.glints=glintGrid(lum,Y,S)
+ if(observed&&best>=900)observed.glints=fitEdges(glintGrid(lum,Y,S),px,flip)
  if(best<1300)return null
  // Find the nut where the bright string bed ends at a darker headstock.
  let profile=new Float32Array(600),nut=0,quality=0
@@ -1651,10 +1651,19 @@ if(v.requestVideoFrameCallback){
  v.requestVideoFrameCallback(frame)
 }
 let hasMap=false,freshStudy=false,trackDirection=0
+// Shade only the region spanned by the displayed wires. The hand
+// highlight is a separate layer and can disappear without losing the neck.
+function shadeBoard(point,a,b,top,bottom,alpha=.18){
+ oc.save()
+ oc.fillStyle='rgba(79,231,190,'+alpha+')'
+ oc.beginPath()
+ for(const [x,h] of [[a,top],[b,top],[b,bottom],[a,bottom]])oc.lineTo(...point(x,h))
+ oc.closePath();oc.fill();oc.restore()
+}
 function drawOverlay(t){
  const hint=$('mapNote'),row=data[Math.floor(t/.03)]
  const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
-  row?.[17]?.glints?'Visible wires · Partial neck':row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
+  row?.[17]?.glints?(row[17].heldGrid?'Held grid':row[17].anchor!=null?'12th fret · Inlays':row[17].edge?'Visible wires · Perspective':'Visible wires · Partial neck'):row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
  hint.hidden=!$('showmap').checked||!explanation
  if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
  oc.clearRect(0,0,600,450)
@@ -1684,10 +1693,23 @@ function drawOverlay(t){
   // Legacy unanchored fits extrapolated 22 wires from only 13 samples.
   const legacyFit=boardMap.partial&&!boardMap.angled&&!boardMap.head&&!boardMap.glints&&wires.length===22
   const visible=legacyFit?wires.slice(-13):wires.slice((boardMap.first||1)-1)
+  shadeBoard(point,heel,legacyFit?visible[0]:nut,0,width,boardMap.heldGrid ? .1 : .18)
   for(const h of [0,width])line(point(heel,h),point(legacyFit?visible[0]:nut,h))
-  for(const x of visible)line(point(x,0),point(x,width))
+  for(const [j,x] of visible.entries()){
+   if(boardMap.glints&&!boardMap.heldGrid)oc.setLineDash(boardMap.inferred?.includes(j)?[3,3]:[])
+   line(point(x,0),point(x,width))
+  }
   oc.setLineDash([])
   oc.font='bold 9px monospace';oc.textAlign='center'
+  if(boardMap.anchor!=null){
+   for(const f of [3,5,7,9,12,15,17,19,21]){
+    const j=boardMap.anchor+f-12
+    if(j<0||j+1>=wires.length)continue
+    const [x,y]=point((wires[j]+wires[j+1])/2,-11)
+    oc.fillStyle='#101820dc';oc.fillRect(x-7,y-7,14,12)
+    oc.fillStyle=f===12?'#8df6ce':'white';oc.fillText(f,x,y+2)
+   }
+  }
   for(const f of boardMap.partial?[]:[3,5,7,9,12,15,17]){
    if(f<=(boardMap.first||0))continue
    if(!wires[f-1])break
@@ -1727,6 +1749,7 @@ function drawOverlay(t){
   oc.save();oc.lineWidth=2;oc.strokeStyle='#8df6ce'
   oc.beginPath();oc.moveTo(X(heel),heel*m+c);oc.lineTo(X(tip),tip*m+c);oc.stroke()
   if(d[15].angled||d[15].head){
+   shadeBoard((x,h)=>overlayPoint(d[15],x,h),heel,nut,0,width)
    oc.save();oc.strokeStyle='rgba(141,246,206,.75)';oc.lineWidth=1
    for(const x of d[15].wires.concat(d[15].head?[nut]:[])){
     if(x===nut)oc.strokeStyle='#ffbf77'
@@ -1758,6 +1781,9 @@ function drawOverlay(t){
  let top=point(f,-19),bottom=point(f,4.35*D-19)
  oc.beginPath();oc.moveTo(...top);oc.lineTo(...bottom);oc.strokeStyle=colour;oc.lineWidth=width;oc.stroke()
  }
+ const firstWire=nut?1:Math.max(1,d[4]-2)
+ shadeBoard(point,nut?0:firstWire,22,-19,4.35*D-19)
+ shadeBoard(point,d[4]-1,d[5],-19,4.35*D-19,.14)
  paintCells(d,(s,f,colour)=>{
  let r=(.39+(5-s)*.68)*D-19
  oc.beginPath()
@@ -1766,7 +1792,6 @@ function drawOverlay(t){
  })
  // With no nut anchor the pickup fit extrapolates poorly towards the
  // headstock, especially on foreshortened necks. Bound the visible grid.
- const firstWire=nut?1:Math.max(1,d[4]-2)
  for(let f=firstWire;f<=22;f++)edge(f,'rgba(70,203,255,.65)',.8)
  if(nut)edge(0,'#ffbd62',2)
  for(let f of [3,5,7,9,12,15,17,19,21]){
@@ -2240,7 +2265,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='26.3'
+const currentModel='26.4'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2496,7 +2521,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='26.3')return message('SOLO 26.3 is current.')
+ if(live.version==='26.4')return message('SOLO 26.4 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
