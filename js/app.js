@@ -1,5 +1,5 @@
 import {overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
-import {movieIndex,frameTimes,frameTarget} from './frames.js'
+import {movieIndex,frameTimes,frameTarget,noteTarget,frameIndex,stampNotes,noteSeekTime} from './frames.js'
 import {outlineBoard,angledBoard,nutBoard,silhouette,mapleBoard,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
 import {calibrateMotion,followWrist,wideBoards,wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
@@ -1499,7 +1499,7 @@ async function load(file,re=false,prime=true,saved=null){
  if(busy&&!opening)return
  if(re&&!blob)return
  let stem=null
- discardFrame()
+ cancelNavigation();discardFrame()
  if(!re){previousResult=null;showingPrevious=false;syncCompare()}
  if(!re){$('stem').value='';dataWasConcert=false}
  const selected=$('stem').files?.[0]
@@ -1530,7 +1530,8 @@ async function load(file,re=false,prime=true,saved=null){
  if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob)
  $('tune').value=demo&&!second?40:0;$('direction').selectedIndex=0;$('cut').value=demo?185:140
  }
- if(!re)loadFrameTimes(blob)
+ if(!re)await loadFrameTimes(blob)
+ if(generation!==token)return
  await prepareMedia(url,prime)
  if(generation!==token)return
  $('file').disabled=true;$('run').disabled=true;$('second').disabled=$('reset').disabled=true
@@ -1590,6 +1591,7 @@ async function load(file,re=false,prime=true,saved=null){
  infer()
  }
  }
+ stampNotes(events,timestamps)
  if(saved?.stem)present(saved.stem,saved.region)
  $('refStudy').textContent=studyTitle|| (demo?(second?'Study 02':'Study 01'):(blob.name||'Video'))
  v.currentTime=saved?.position||resumeTime;v.playbackRate=parseFloat($('speed').value)
@@ -1616,6 +1618,13 @@ let presented=null,frameEpoch=0,settling=false
 function discardFrame(){
  frameEpoch++;still.hidden=true;presented=null;settling=false
 }
+function frameMatches(t){
+ if(presented==null)return true
+ if(!navigation||Math.abs(navigation.time-t)>.003)return Math.abs(presented-t)<=.12
+ if(!timestamps)return Math.abs(presented-t)<.05
+ const start=frameTarget(timestamps,t,0,v.duration)
+ return Math.abs(presented-start)<.006
+}
 function captureFrame(){
  if(busy||!v.paused||v.seeking||!v.videoWidth||v.readyState<2)return
  const epoch=++frameEpoch
@@ -1623,7 +1632,7 @@ function captureFrame(){
  const paint=()=>{
   if(epoch!==frameEpoch||busy||v.seeking||!v.paused)return
   // A paused seek can finish while the compositor still shows the old shot.
-  if(presented!=null&&Math.abs(presented-v.currentTime)>.12){
+  if(!frameMatches(v.currentTime)){
    still.hidden=true;settling=false;return
   }
   const ratio=Math.min(1,1440/v.videoWidth,1080/v.videoHeight)
@@ -1661,7 +1670,7 @@ function drawOverlay(t){
  if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
  oc.clearRect(0,0,600,450)
  if(!$('showmap').checked||v.seeking||settling||v.readyState<2)return
- if(v.paused&&presented!=null&&Math.abs(presented-t)>.12){$('mapNote').hidden=false;$('mapNote').textContent='Waiting for matching frame';return}
+ if(v.paused&&!frameMatches(t)){$('mapNote').hidden=false;$('mapNote').textContent='Waiting for matching frame';return}
  if(!v.paused&&presented!=null&&Math.abs(presented-t)<.15)t=presented
  if(v.videoWidth&&v.clientWidth){
  let scale=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight)
@@ -1828,6 +1837,7 @@ $('chordExport').onclick=()=>{
 
 let tabEnd=0,tabHits=[]
 function layoutTab(){
+ stampNotes(events,timestamps)
  let x=0
  for(let e of events){
  let label=e.m?String(e.f):'',marks=''
@@ -1910,7 +1920,7 @@ function drawTab(t,i){
 tab.onclick=e=>{
  if(busy||!tabHits.length)return
  let dist=h=>Math.hypot(h.x-e.offsetX,h.y-e.offsetY);let hit=tabHits.reduce((a,b)=>dist(a)<dist(b)?a:b)
- v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();v.currentTime=hit.t+.001
+ v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();seekPaused(noteSeekTime(timestamps,hit.t,v.duration))
 }
 
 function draw(e,n,amt=0,t=0){
@@ -2011,6 +2021,7 @@ function reference(e,t){
  if($('diagnosis').hidden)return
  let d=data[Math.floor(t/.03+1e-7)]
  $('refStart').textContent=e?.m?stamp(e.t):'—'
+ $('noteFrame').textContent=e?.m&&e.frameNumber?(e.frameEstimated?'≈ ':'')+e.frameNumber+' · '+stamp(e.frameStart):'—'
  $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
  $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(d,t)
@@ -2059,6 +2070,10 @@ let lastRange='',lastBend=0,lastTech=null;function tick(){
   if(+quick.max!==d)quick.max=d
   if(sliding===null)quick.value=t
   $('quickTime').textContent=time(t)
+  if(!$('diagnosis').hidden){
+   const label=(timestamps?'':'≈ ')+(frameIndex(timestamps,t)+1)
+   if($('videoFrame').textContent!==label)$('videoFrame').textContent=label
+  }
   quick.setAttribute('aria-valuetext',time(t)+' of '+time(d))
  }
  if(!busy){if(views.length&&document.activeElement!==$('shots')&&$('shots').selectedIndex!==shotAt[Math.floor(t/.03)])$('shots').selectedIndex=shotAt[Math.floor(t/.03)]??views.length-1;$('refTime').textContent=stamp(t);let i=events.findIndex(e=>e.end>t);let amt=amount(t);let tech=motion(t,events[i])||vib[Math.floor(t/.03)];let range=data[Math.floor(t/.03+1e-7)]?.slice(4,6).join('-')+'|'+Math.floor(t/.03);if(range!==lastRange||i!==idx||dirty||amt!==lastBend||tech!==lastTech||tech?.active){lastRange=range;lastTech=tech;idx=i;dirty=false;lastBend=amt;draw(events[i],events.slice(i+1).find(x=>x.m),amt,t);reference(events[i],t)}
@@ -2094,6 +2109,7 @@ wave.onpointerup=wave.onpointercancel=wave.onlostpointercapture=e=>{
 let timestamps=null
 const frameButtons=[$('prevFrame'),$('nextFrame')]
 async function loadFrameTimes(file){
+ cancelNavigation()
  timestamps=null
  for(const button of frameButtons)button.disabled=true
  const times=await movieIndex(file).then(frameTimes).catch(()=>null)
@@ -2101,17 +2117,81 @@ async function loadFrameTimes(file){
  timestamps=times
  for(const button of frameButtons){
   button.disabled=false
-  button.title=button.getAttribute('aria-label')+(times?'':' (estimated 1/30 second)')
+  button.title=button.getAttribute('aria-label')+' · Hold to step slowly'+(times?'':' (estimated 1/30 second)')
  }
+}
+// Keep rapid taps independent of the display refresh and decoder latency.
+let navigation=null,hold=null
+function stopHold(){
+ if(hold)clearTimeout(hold.timer)
+ hold=null
+}
+function cancelNavigation(){
+ stopHold()
+ navigation=null
+}
+for(const event of ['play','emptied','loadstart'])v.addEventListener(event,cancelNavigation)
+window.addEventListener('blur',stopHold)
+document.addEventListener('visibilitychange',stopHold)
+function navigationTime(){
+ return v.seeking&&navigation?navigation.time:v.currentTime
+}
+function seekPaused(time){
+ v.pause()
+ discardFrame()
+ oc.clearRect(0,0,600,450)
+ dirty=true
+ const request=navigation={time}
+ v.currentTime=time
+ // If the compositor delivered an old frame after seeked, ask once for
+ // the target again. Never interrupt a later jump, playback or analysis.
+ setTimeout(()=>{
+  if(navigation!==request||busy||!v.paused||v.seeking||Math.abs(v.currentTime-time)>.003)return
+  if(presented!=null&&!frameMatches(time)){
+   discardFrame()
+   v.currentTime=time
+  }else if(still.hidden)captureFrame()
+ },200)
 }
 function stepFrame(direction){
  if(busy||frameButtons[0].disabled||!Number.isFinite(v.duration))return
- v.pause()
- v.currentTime=frameTarget(timestamps,v.currentTime,direction,v.duration)
+ const t=navigationTime(),target=frameTarget(timestamps,t,direction,v.duration)
+ if(Math.abs(t-target)<.00001){v.pause();stopHold();return}
+ seekPaused(target)
 }
-frameButtons[0].onclick=()=>stepFrame(-1)
-frameButtons[1].onclick=()=>stepFrame(1)
-function step(k){if(busy)return;v.pause();let j=idx+k;while(events[j]&&!events[j].m)j+=k;if(events[j])v.currentTime=events[j].t+.002}
+frameButtons.forEach((button,i)=>{
+ const direction=i?1:-1
+ let repeated=false
+ button.oncontextmenu=e=>e.preventDefault()
+ button.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0||busy)return
+  stopHold()
+  repeated=false
+  button.setPointerCapture(e.pointerId)
+  const press=hold={id:e.pointerId}
+  function repeat(){
+   if(hold!==press||busy||button.disabled)return
+   repeated=true
+   if(!v.seeking&&!settling)stepFrame(direction)
+   if(hold===press)press.timer=setTimeout(repeat,120)
+  }
+  press.timer=setTimeout(repeat,350)
+ }
+ button.onpointerup=button.onpointercancel=button.onlostpointercapture=e=>{
+  if(hold?.id===e.pointerId)stopHold()
+ }
+ button.onclick=e=>{
+  if(!repeated||e.detail===0)stepFrame(direction)
+  repeated=false
+ }
+})
+function step(k){
+ if(busy||!Number.isFinite(v.duration))return
+ stopHold()
+ const target=noteTarget(events,navigationTime(),k)
+ if(target!=null)seekPaused(noteSeekTime(timestamps,target,v.duration))
+ else v.pause()
+}
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1)
 document.onkeydown=e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&(e.key===','||e.key==='.')){
  e.preventDefault();stepFrame(e.key===','?-1:1);return
@@ -2123,7 +2203,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'26.1',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{stampNotes(events,timestamps);let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position,frame_number,frame_start_seconds,frame_estimated\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'26.2',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:'',e.frameNumber,e.frameStart.toFixed(6),e.frameEstimated].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2241,9 +2321,10 @@ $('pack').onchange=guard(async e=>{
 async function saveStudy(copy=false){
  if(!blob||!data.length||busy||separating)throw Error('Load a study and finish analysis first.')
  let name=studyTitle||(demo?'Study '+(second?'2':'1'):blob.name||'Video')
+ stampNotes(events,timestamps)
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'26.1',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'26.2',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2433,7 +2514,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='26.1')return message('SOLO 26.1 is current.')
+ if(live.version==='26.2')return message('SOLO 26.2 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

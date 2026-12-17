@@ -75,16 +75,50 @@ export function frameTimes({track,top,bytes,v,find,u,read64}){
  return used?times.subarray(0,used):null
 }
 
-export function frameTarget(times,t,direction,duration){
- if(!times)return Math.max(0,Math.min(duration,t+direction/30))
+export function frameIndex(times,t){
+ if(!times)return Math.floor(t*30+.000001)
  let lo=0,hi=times.length
  while(lo<hi){
   const mid=(lo+hi)>>>1
   if(times[mid]<=t+.000001)lo=mid+1
   else hi=mid
  }
- const i=Math.max(0,Math.min(times.length-1,lo-1+direction))
+ return Math.max(0,lo-1)
+}
+
+export function stampNotes(events,times){
+ for(const e of events){
+  if(!e.m)continue
+  const i=frameIndex(times,e.t)
+  for(const note of [e,...(e.extra||[])]){
+   note.frameNumber=i+1
+   note.frameStart=times?times[i]:i/30
+   note.frameEstimated=!times
+  }
+ }
+}
+
+export function noteSeekTime(times,onset,duration){
+ // Keep the audio onset inside its frame, even just before a boundary.
+ const i=frameIndex(times,onset)
+ const end=times?.[i+1]??duration
+ return Math.min(duration,onset+Math.max(0,Math.min(.002,(end-onset)/2)))
+}
+
+export function frameTarget(times,t,direction,duration){
+ if(!times)return Math.max(0,Math.min(duration,t+direction/30))
+ const i=Math.max(0,Math.min(times.length-1,frameIndex(times,t)+direction))
  // Seek just inside the frame to avoid rounding into its predecessor.
  const start=times[i],end=Math.min(duration,times[i+1]??duration)
  return Math.min(duration,start+Math.max(0,Math.min(.001,(end-start)/2)))
+}
+
+// During a rest the next event is still ahead, even if the tab cursor
+// already points to it. Skip unpitched events in both directions.
+export function noteTarget(events,t,direction){
+ if(direction>0)return events.find(e=>e.m&&e.t>t+.0005)?.t
+ for(let i=events.length-1;i>=0;i--){
+  const e=events[i]
+  if(e.m&&e.end<=t+.0005&&e.t<t-.0005)return e.t
+ }
 }

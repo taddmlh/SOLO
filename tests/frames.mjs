@@ -25,3 +25,27 @@ assert.equal(step(step(.021,1),-1),.021)
 assert.equal(frameTarget(null,0,-1,1),0)
 assert.equal(frameTarget(null,.99,1,1),1)
 console.log('Frame order, variable timing and seek boundaries passed')
+
+import {noteTarget} from '../js/frames.js'
+const notes=[{t:.1,end:.3,m:60},{t:.3,end:.4},{t:.5,end:.65,m:62},{t:.65,end:.8,m:64}]
+assert.equal(noteTarget(notes,0,1),.1)
+assert.equal(noteTarget(notes,.15,-1),undefined)
+assert.equal(noteTarget(notes,.36,1),.5)
+assert.equal(noteTarget(notes,.36,-1),.1)
+assert.equal(noteTarget(notes,.652,-1),.5)
+assert.equal(noteTarget(notes,.502,1),.65)
+assert.equal(noteTarget(notes,.9,-1),.65)
+assert.equal(noteTarget(notes,.9,1),undefined)
+
+import {stampNotes,frameIndex,noteSeekTime} from '../js/frames.js'
+const saved=[{t:.019,m:64,extra:[{m:67}]},{t:.02,m:70},{t:.059,m:71},{t:.1,m:72}]
+stampNotes(saved,times)
+assert.deepEqual(saved.map(e=>e.frameNumber),[1,2,2,4])
+assert.equal(saved[0].extra[0].frameNumber,1)
+for(const e of saved){
+ assert.equal(e.frameStart,times[e.frameNumber-1])
+ assert.equal(frameIndex(times,noteSeekTime(times,e.t,.14))+1,e.frameNumber)
+}
+stampNotes(saved,null)
+assert.equal(saved.at(-1).frameEstimated,true)
+assert.equal(saved.at(-1).frameNumber,4)

@@ -29,6 +29,7 @@ section>article{grid-column:1/-1;margin-top:0;min-width:0}
 #isolate,#store,[aria-expanded="true"]{color:#11261f;background:#8df6ce;font-weight:650}#weights{max-width:100%}
 @media(max-width:900px){header small{display:none}header button,header label{padding:9px 10px;font-size:13px}}
 body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
+#prevFrame,#nextFrame{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .steppers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
 .steppers button{min-height:40px;padding:6px 0;font-size:clamp(11px,1.35vw,14px);white-space:nowrap}
 .steppers button:nth-child(n+3){color:#8df6ce}
@@ -76,7 +77,7 @@ body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
 }
 #message.notice{position:fixed;top:6px;left:37%;transform:translateX(-50%);z-index:5;max-width:95vw;width:max-content;pointer-events:none;padding:7px 12px;box-shadow:0 2px 10px #0008}
 </style>
-<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 26.1</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
+<main><header><strong><i>///</i> SOLO</strong><small>STUDIO · 26.2</small><label style="margin-left:auto">＋ Open video<input hidden id=file type=file accept="video/*"></label><button hidden id=reset>Study 1</button><button hidden id=second>Study 2</button><button id=panel aria-expanded=false>Guitar lab</button><button id=library>Studies</button><button id=update>↻ Update</button></header>
 <div id=message role=status hidden></div>
 <section class=tray id=shelf hidden><div class=row><b>On this device</b><button id=store>Save study</button><button id=storeTrack disabled>Save a copy</button><label>Import studies<input hidden type=file id=pack accept=".html,text/html"></label></div>
 <p>Every study includes its video, transcription and movement analysis. Save a copy keeps a separate version. Turn off Reuse tracking to rescan the video. To load both original studies, choose your copy of SOLO.html (v23).</p><div id=recent></div></section>
@@ -88,8 +89,9 @@ body,button,label,select,input,summary,a,video,canvas{touch-action:manipulation}
 </section>
 <div id=boot style="padding:12px;background:#382e21;color:#ffdbac">If this message stays visible, the preview has not started SOLO. Serve this project over HTTPS or localhost.</div><div id=notice hidden role=alert style="padding:12px;color:#ffce94"><span id=problem></span> <button id=retry>Retry</button></div>
 <section><div class="player"><div class="stage"><video id=v playsinline preload="auto" webkit-playsinline></video><canvas id=pausedFrame hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#07080a;border-radius:14px;pointer-events:none"></canvas><canvas id=overlay width=600 height=450></canvas><label class=mapbutton><input id=showmap type=checkbox> Fret map</label><small hidden id=mapNote style="position:absolute;left:8px;top:46px;max-width:90%;padding:4px 8px;background:#101820e6;color:#ffdc95;font-size:12px;border-radius:6px"></small><button hidden id=compare style="position:absolute;right:8px;top:8px;font-size:12px;padding:7px 10px"></button></div><div class="seekline"><input id=quickSeek type=range min=0 max=1 step=0.001 value=0 disabled aria-label="Seek video"><time id=quickTime>0:00.00</time></div></div><aside><div><small id=status>Waiting for player</small></div><div><small>ESTIMATED LEAD</small><div><h1 id=note>—</h1><span id=pos></span></div><div id=reference><b id=refId>#—</b><time id=refTime>00:00.000</time><button id=debug aria-expanded=false aria-controls=diagnosis>Debug</button></div><div id=diagnosis hidden>
-<div>Analysis v26.1<span id=refStudy></span></div>
+<div>Analysis v26.2<span id=refStudy></span></div>
 <div>Note start<span id=refStart></span></div>
+<div>Note frame<span id=noteFrame></span></div><div>Video frame<span id=videoFrame></span></div>
 <div>Detected pitch<span id=refHz></span></div>
 <div>Camera<span id=refCamera></span></div><div>Hand confidence<span id=refConfidence></span></div><div>Audio pass<span id=refAudio></span></div><div>Hand position<span id=refHand></span></div>
 <div>Scale match<span id=refScale></span></div>
