@@ -149,13 +149,13 @@ for(const flip of [0,1]){
 }
 
 import {heelGrid} from '../js/board.js'
-function pickupView(flip,strings=true,pickup=true){
+function pickupView(flip,strings=true,pickup=true,missing=false){
  const px=new Uint8Array(600*450*4)
  const wires=Array.from({length:22},(_,k)=>330+40*(1.059**(19.5-k)-1)/(1.059**2-1))
  for(let y=60;y<260;y++)for(let x=240;x<599;x++){
   const h=y-180+.5*(x-330),u=x-.4*h
   if(Math.abs(h)>50)continue
-  const wire=wires.some(w=>Math.abs(u-w)<1.25)
+  const wire=wires.some((w,i)=>(!missing||i!==17)&&Math.abs(u-w)<1.25)
   const marker=(x-330)**2+(y-180)**2<29||(x-370)**2+(y-160)**2<29
   const line=strings&&Math.abs(h-8-16*Math.round((h-8)/16))<1.3
   const color=u<300&&pickup?[249,221,41]:marker||wire?[94,45,8]:[242,line?40:120,7]
@@ -169,3 +169,26 @@ for(const flip of [0,1]){
  assert.equal(heelGrid(pickupView(flip,false),flip),null)
  assert.equal(heelGrid(pickupView(flip,true,false),flip),null)
 }
+
+import {guitarModel} from '../js/board.js'
+for(const flip of [0,1]){
+ const guitar=guitarModel(),clear=pickupView(flip),partial=pickupView(flip,true,true,true)
+ assert.equal(guitar.read(partial,flip,0),null)
+ for(let n=0;n<3;n++)assert.ok(guitar.read(clear,flip,1))
+ const recovered=guitar.read(partial,flip,2)
+ assert.equal(recovered?.profileFit,2)
+ assert.equal(guitar.read(partial,flip,2)?.profileFit,2)
+ assert.equal(guitar.read(pickupView(flip,false),flip,2),null)
+ assert.equal(guitar.read(pickupView(flip,true,false),flip,2),null)
+ assert.equal(guitarModel().read(partial,flip,2),null)
+}
+
+// A different zoom and framing must use the new image coordinates.
+const zoomModel=guitarModel(),source=pickupView(0),wide=new Uint8Array(source.length)
+for(let y=0;y<360;y++)for(let x=0;x<480;x++){
+ const i=4*(Math.floor(y/.8)*600+Math.floor(x/.8))
+ wide.set(source.subarray(i,i+4),4*(y*600+x))
+}
+for(let n=0;n<3;n++)assert.ok(zoomModel.read(wide,0,0))
+const zoomed=zoomModel.read(pickupView(0,true,true,true),0,1)
+assert.ok(zoomed?.profileFit&&Math.abs(zoomed.wires[20]-320)<3)

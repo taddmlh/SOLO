@@ -194,7 +194,7 @@ export function inlayGrid(px,flip=0){
    }
    if(hits<4||quality<=score)continue
    score=quality
-   best={heel:wires[21],nut:wires[first-1],m:slope,c:intercept,width,lean,wires,first,inlays:true,wireFit:3,flip}
+   best={heel:wires[21],nut:wires[first-1],m:slope,c:intercept,width,lean,wires,first,inlays:true,wireFit:4,q,origin:a.x,pitch:x(19)-a.x,flip}
   }
  }
  return best
@@ -255,7 +255,7 @@ export function inlayHand(px,board){
 
 // Close-ups can lose every marker except 21 and 19. Check for the
 // end of the wood beside the pickup, crossing wires and parallel strings.
-export function heelGrid(px,flip=0){
+export function heelGrid(px,flip=0,match=null){
  const at=(x,y)=>4*(Math.round(y)*600+(flip?599-Math.round(x):Math.round(x)))
  const dots=[]
  for(let y=14;y<436;y+=2)for(let x=70;x<545;x+=2){
@@ -309,6 +309,7 @@ export function heelGrid(px,flip=0){
    ridges=Math.max(ridges,hits)
   }
   if(ridges<4)continue
+  const reference=match?.({origin:a.x,pitch:span,m,c,lean,flip})
   for(let q=1.04;q<=1.075;q+=.002){
    const wires=Array.from({length:22},(_,i)=>a.x+span*(q**(19.5-i)-1)/(q*q-1))
    let hits=0,weight=0
@@ -331,11 +332,13 @@ export function heelGrid(px,flip=0){
     weight+=Math.min(1,peak/70)*(1-.15*Math.abs(delta))
     wires[f-1]+=delta*.7
    }
-   const quality=weight-.15*Math.abs(q-1.059)/.01
-   if(hits<4||quality<2.4||quality<=score)continue
+   const assisted=hits===3&&reference&&Math.abs(q-reference.q)<.012
+   const quality=weight-.15*Math.abs(q-(assisted?reference.q:1.059))/.01
+   if((hits<4&&!assisted)||quality<2.4)continue
+   if(best&&(!!assisted===!!best.profileFit?quality<=score:assisted))continue
    score=quality
    const first=wires.findIndex(x=>x<595)+1
-   best={heel,nut:wires[first-1],width,m,c,lean,wires,first,inlays:true,fromHeel:true,wireFit:3,flip}
+   best={heel,nut:wires[first-1],width,m,c,lean,wires,first,inlays:true,fromHeel:true,profileFit:assisted?reference.count:0,wireFit:4,q,origin:a.x,pitch:span,flip}
   }
  }
  // Clip the projection at horizontal letterboxing in screen recordings.
@@ -349,4 +352,50 @@ export function heelGrid(px,flip=0){
   if(top<120)best.clipTop=top
  }
  return best
+}
+
+// Express the neck joint, wood and inlays in units of the 21–19 marker
+// distance. Only measurements survive a camera change, never screen positions.
+function neckSignature(px,{origin,pitch,m,c,lean,flip}){
+ const values=[]
+ for(const u of [-1.2,-.48,0,.5,1,1.45])for(const v of [-.58,0,.58]){
+  let r=0,g=0,b=0
+  for(const du of [-.08,0,.08])for(const dv of [-.08,0,.08]){
+   const h=(v+dv)*pitch,x=origin+(u+du)*pitch+lean*h,y=m*x+c+h
+   if(x<0||x>599||y<0||y>449)return null
+   const i=4*(Math.round(y)*600+(flip?599-Math.round(x):Math.round(x)))
+   r+=px[i];g+=px[i+1];b+=px[i+2]
+  }
+  values.push(r/9,g/9,b/9)
+ }
+ return values
+}
+
+export function guitarModel(){
+ const library=[]
+ let previous
+ function remember(board,signature,shot){
+  const last=previous
+  previous=signature?{board,signature,shot}:null
+  if(!previous||!last||last.shot!==shot||Math.abs(board.origin-last.board.origin)>24||
+     Math.abs(board.m-last.board.m)>.1||Math.abs(board.pitch/last.board.pitch-1)>.18)return
+  library.push(last)
+  if(library.length>64)library.shift()
+ }
+ return {read(px,flip,shot){
+  const match=pair=>{
+   if(library.length<2)return null
+   const sig=neckSignature(px,pair)
+   if(!sig)return null
+   const fits=library.filter(ref=>ref.board.flip===flip&&
+    sig.reduce((sum,v,i)=>sum+Math.abs(v-ref.signature[i]),0)/sig.length<31)
+   if(fits.length<2)return null
+   const rates=fits.map(r=>r.board.q).sort((a,b)=>a-b)
+   return {count:rates.length,q:rates[Math.floor(rates.length/2)]}
+  }
+  const board=inlayGrid(px,flip)??heelGrid(px,flip,match)
+  // A recovery must never teach the next recovery.
+  remember(board,board&&!board.profileFit?neckSignature(px,board):null,shot)
+  return inlayHand(px,board)
+ }}
 }
