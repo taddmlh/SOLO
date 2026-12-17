@@ -129,3 +129,43 @@ for(const flip of [0,1]){
   assert.ok(Math.abs(map.wires[fret-1]-expected)<2,'Wire fit across occluded frets '+fret)
  }
 }
+
+import {inlayHand} from '../js/board.js'
+for(const flip of [0,1]){
+ const pixels=croppedMaple(flip,true,true)
+ const board=inlayGrid(pixels,flip)
+ assert.equal(inlayHand(pixels,board).hand,undefined)
+ // A bright thumb and palm bracketing an occlusion across the strings.
+ for(let x=390;x<480;x++)for(let y=50;y<250;y++){
+  const h=y-board.m*x-board.c,u=x-board.lean*h
+  if(u<400||u>456)continue
+  const i=4*(600*y+(flip?599-x:x))
+  if(h>28||h< -28&&u>436)pixels.set([250,110,10,255],i)
+ }
+ const estimate=inlayHand(pixels,board)
+ assert.ok(Math.abs(estimate.hand-428)<6)
+ assert.equal(stableInlays([estimate,board],[0,0],new Set())[0].hand,undefined)
+ assert.equal(stableInlays([estimate,estimate],[0,0],new Set())[0].hand,estimate.hand)
+}
+
+import {heelGrid} from '../js/board.js'
+function pickupView(flip,strings=true,pickup=true){
+ const px=new Uint8Array(600*450*4)
+ const wires=Array.from({length:22},(_,k)=>330+40*(1.059**(19.5-k)-1)/(1.059**2-1))
+ for(let y=60;y<260;y++)for(let x=240;x<599;x++){
+  const h=y-180+.5*(x-330),u=x-.4*h
+  if(Math.abs(h)>50)continue
+  const wire=wires.some(w=>Math.abs(u-w)<1.25)
+  const marker=(x-330)**2+(y-180)**2<29||(x-370)**2+(y-160)**2<29
+  const line=strings&&Math.abs(h-8-16*Math.round((h-8)/16))<1.3
+  const color=u<300&&pickup?[249,221,41]:marker||wire?[94,45,8]:[242,line?40:120,7]
+  px.set(color,4*(600*y+(flip?599-x:x)))
+ }
+ return px
+}
+for(const flip of [0,1]){
+ const grid=heelGrid(pickupView(flip),flip)
+ assert.ok(grid?.fromHeel&&Math.abs(grid.wires[20]-320)<3)
+ assert.equal(heelGrid(pickupView(flip,false),flip),null)
+ assert.equal(heelGrid(pickupView(flip,true,false),flip),null)
+}

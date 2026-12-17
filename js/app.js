@@ -1,4 +1,4 @@
-import {inlayGrid,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
+import {heelGrid,inlayHand,inlayGrid,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
 import {movieIndex,frameTimes,frameTarget} from './frames.js'
 import {outlineBoard,angledBoard,nutBoard,silhouette,mapleBoard,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
@@ -546,7 +546,7 @@ function shotStatus(d,t){
  
  $('refCamera').textContent=(i+1)+' / '+views.length+' · '+(d?.[15]?.outline||d?.[17]?.outline?'Neck silhouette':d?.[17]||d?.[15]?.maple?'Mapped fretboard':d?.[15]?.head?'Nut close-up':d?.[15]?.angled?'Angled neck':d?.[15]?'Wide neck':views[i][1])
  let m=d?.[11]
- $('refConfidence').textContent=d?.[17]?.inlays&&m==='review'?'Inlays · reviewed range':d?.[17]?'Board only':d?.[15]?.support?('Estimated · '+d[15].support+' grid samples'):m==='position'?'Held between observations':m==='nut'?'Nut + wires · estimate':d?.[15]?.outline?'Hand · approximate':d?.[15]?.angled?'Fret wires · approximate':d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
+ $('refConfidence').textContent=d?.[17]?.fromHeel?(m==='review'?'Neck joint · reviewed range':'Board only'):d?.[17]?.hand!=null?'Thumb + hand shadow':d?.[17]?.inlays&&m==='review'?'Inlays · reviewed range':d?.[17]?'Board only':d?.[15]?.support?('Estimated · '+d[15].support+' grid samples'):m==='position'?'Held between observations':m==='nut'?'Nut + wires · estimate':d?.[15]?.outline?'Hand · approximate':d?.[15]?.angled?'Fret wires · approximate':d?.[15]?.zoom?'Wrist · zoom estimate':d?.[15]?.age?'Wrist · motion':d?.[15]?.arm?'Wrist · approximate':d?.[15]?'Wide · approximate':events[idx]?.window!=null?(events[idx].shape?'Inferred · shape':'Inferred · phrase'):m==='seen'||m==='review'?'High · close-up':m==='wide'?'Moderate · estimate':m==='audio'||!d?'No lock':'Low · inferred'
  $('refAudio').textContent=audioMode
 }
 // Detect gradual transitions by comparing both ends of a sliding window.
@@ -837,7 +837,12 @@ async function mapReviewed(rows,flip){
   if(start>=v.duration)break
   const raw=[]
   $('status').textContent='Mapping reviewed close-ups · '+stamp(start)
-  for(let t=start;t<Math.min(end,v.duration-.01);t+=.1){
+  // Include the final video frame before a reviewed position changes.
+  // Its neighbours may establish a grid even when earlier frames are obscured.
+  const times=[],last=Math.min(end,v.duration)-.01
+  for(let t=start;t<=last;t+=.1)times.push(t)
+  if(times.length&&last-times.at(-1)>.025)times.push(last)
+  for(const t of times){
    await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Video seek timed out')),5000)
     v.onseeked=()=>{clearTimeout(timer);resolve()}
@@ -845,11 +850,13 @@ async function mapReviewed(rows,flip){
     if(!v.seeking&&v.readyState>=2)v.onseeked()
    })
    g.drawImage(v,0,0,600,450)
-   raw.push(inlayGrid(g.getImageData(0,0,600,450).data,flip))
+   const pixels=g.getImageData(0,0,600,450).data
+   raw.push(inlayHand(pixels,inlayGrid(pixels,flip)??heelGrid(pixels,flip)))
   }
   const maps=stableInlays(raw,raw.map(()=>0),new Set())
   for(let k=Math.ceil(start/.03);k<rows.length&&k*.03<end;k++){
-   const grid=maps[Math.round((k*.03-start)/.1)]
+   const nearest=Math.min(times.length-1,Math.round((k*.03-start)/.1))
+   const grid=maps[nearest]
    if(rows[k][7]||rows[k][15])continue
    if(grid||rows[k][17]?.inlays)rows[k][17]=grid??null
   }
@@ -876,7 +883,7 @@ async function analyse(blob,calibrate=false,stem=null,fresh=false,reuse=null){
  shots.push(shot)
  classic.push(fit)
  boards.push(mapleBoard(pixels,dir))
- other.push({inlays:boards.at(-1)?null:inlayGrid(pixels,dir),nut:nutBoard(pixels,dir),angle:angledBoard(pixels,dir),
+ other.push({inlays:boards.at(-1)?null:inlayHand(pixels,inlayGrid(pixels,dir)??heelGrid(pixels,dir)),nut:nutBoard(pixels,dir),angle:angledBoard(pixels,dir),
   outline:outlineBoard(pixels,dir),bands:wideBoards(pixels,dir)})
  $('status').textContent='Pass 1 · Mapping fretboards '+Math.round(t/v.duration*100)+'%'
  }
@@ -1552,7 +1559,7 @@ async function load(file,re=false,prime=true,saved=null){
    fillGaps(saved.baseline.data,true)
   }
  }
- if(reviewedVideo&&!reuse&&$('direction').selectedIndex===0&&(!saved||!data.some(r=>r[17]?.wireFit===2))){
+ if(reviewedVideo&&!reuse&&$('direction').selectedIndex===0&&(!saved||!data.some(r=>r[17]?.wireFit===3))){
   try{await mapReviewed(data,$('direction').selectedIndex)}
   catch(err){console.warn('Close-up map incomplete',err)}
  }
@@ -1648,7 +1655,7 @@ let hasMap=false,freshStudy=false,trackSaved=false,trackDirection=0
 function drawOverlay(t){
  const hint=$('mapNote'),row=data[Math.floor(t/.03)]
  const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
-  row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
+  row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
  hint.hidden=!$('showmap').checked||!explanation
  if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
  oc.clearRect(0,0,600,450)
@@ -1670,6 +1677,7 @@ function drawOverlay(t){
   }
   const line=(a,b)=>{oc.beginPath();oc.moveTo(...a);oc.lineTo(...b);oc.stroke()}
   oc.save()
+  if(boardMap.clipTop){oc.beginPath();oc.rect(0,boardMap.clipTop,600,450-boardMap.clipTop);oc.clip()}
   if(boardMap.heldGrid||boardMap.outline)oc.setLineDash([4,3])
   oc.lineWidth=1;oc.strokeStyle='rgba(141,246,206,.77)'
   if(boardMap.outline){
@@ -1689,7 +1697,7 @@ function drawOverlay(t){
    oc.fillStyle='white';oc.fillText(f,x,y+2)
   }
   oc.strokeStyle='#ffbf77';oc.lineWidth=2
-  if(boardMap.inlays&&d[11]==='review'&&d[4]>boardMap.first){
+  if(boardMap.inlays&&hand==null&&d[11]==='review'&&d[4]>boardMap.first){
    const a=wires[d[4]-2],b=wires[d[5]-1]
    oc.fillStyle='#8df6ce38';oc.beginPath()
    for(const [x,h] of [[a,0],[a,width],[b,width],[b,0]])oc.lineTo(...point(x,h))
@@ -2116,7 +2124,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.8',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'25.9',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2236,7 +2244,7 @@ async function saveStudy(copy=false){
  let name=studyTitle||(demo?'Study '+(second?'2':'1'):blob.name||'Video')
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.8',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'25.9',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2426,7 +2434,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='25.8')return message('SOLO 25.8 is current.')
+ if(live.version==='25.9')return message('SOLO 25.9 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

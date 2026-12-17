@@ -194,7 +194,7 @@ export function inlayGrid(px,flip=0){
    }
    if(hits<4||quality<=score)continue
    score=quality
-   best={heel:wires[21],nut:wires[first-1],m:slope,c:intercept,width,lean,wires,first,inlays:true,wireFit:2,flip}
+   best={heel:wires[21],nut:wires[first-1],m:slope,c:intercept,width,lean,wires,first,inlays:true,wireFit:3,flip}
   }
  }
  return best
@@ -207,9 +207,146 @@ export function stableInlays(grids,shots,mixed){
   const similar=j=>{
    const b=grids[j]
    return b&&shots[i]===shots[j]&&!mixed.has(j)&&Math.abs(a.m-b.m)<.105&&
-    Math.abs(a.width-b.width)<8&&Math.abs(a.wires[8]-b.wires[8])<22&&
+    Math.abs(a.width-b.width)<8&&a.fromHeel===b.fromHeel&&Math.abs(a.wires[a.fromHeel?15:8]-b.wires[b.fromHeel?15:8])<22&&
     Math.abs(a.c-b.c+350*(a.m-b.m))<20
   }
-  return similar(i-1)||similar(i+1)?a:null
+  const peers=[i-1,i+1].filter(similar)
+  if(!peers.length)return null
+  if(a.hand!=null&&!peers.some(j=>Math.abs(grids[j].hand-a.hand)<a.width*.5&&Math.abs(grids[j].index-a.index)<=1)){
+   const {hand,thumb,index,...geometry}=a
+   return geometry
+  }
+  return a
  })
+}
+
+// On a brightly lit neck, the hand can cast a broad shadow across
+// the strings even when skin and wood have nearly identical colour.
+export function inlayHand(px,board){
+ if(!board)return null
+ const {width,m,c,lean,heel,nut,wires,flip}=board
+ const light=(x,h)=>{
+  const u=Math.round(x+lean*h),y=Math.round(m*u+c+h)
+  if(u<0||u>=600||y<0||y>=450)return NaN
+  const i=4*(600*y+(flip?599-u:u))
+  return px[i]+px[i+1]
+ }
+ const contacts=[],thumbs=[]
+ for(let x=Math.ceil(heel+width);x<Math.min(597,nut);x++){
+  let shadow=0,palm=0,thumb=0
+  for(let i=0;i<8;i++){
+   if(light(x,width*(i-3)*.072)<199)shadow++
+   if(light(x,width*(.68+i*.047))>287)palm++
+   if(light(x,-width*(.62+i*.042))>287)thumb++
+  }
+  if(shadow>=4&&palm>=4)contacts.push(x)
+  if(thumb>=4)thumbs.push(x)
+ }
+ if(contacts.length<width*.4)return board
+ const hand=median(contacts)
+ const fingers=contacts.filter(x=>Math.abs(x-hand)<width)
+ const above=thumbs.filter(x=>Math.abs(x-hand)<width*1.12)
+ if(fingers.length<width*.4||above.length<width*.12||above.length>width*.75)return board
+ const thumb=median(above),edge=fingers[Math.floor(.74*fingers.length)]
+ const index=wires.findIndex(x=>x<edge)+1
+ if(index<=board.first||index>19||Math.abs(thumb-edge)>width*.7)return board
+ return {...board,hand,thumb:thumb+width*lean/2,index}
+}
+
+// Close-ups can lose every marker except 21 and 19. Check for the
+// end of the wood beside the pickup, crossing wires and parallel strings.
+export function heelGrid(px,flip=0){
+ const at=(x,y)=>4*(Math.round(y)*600+(flip?599-Math.round(x):Math.round(x)))
+ const dots=[]
+ for(let y=14;y<436;y+=2)for(let x=70;x<545;x+=2){
+  const i=at(x,y),v=px[i]
+  if(v<35||v>158||px[i+1]>92)continue
+  if(px[i-28]<v+65||px[i+28]<v+65||px[i+16800]<v+65||px[i-16800]<v+65)continue
+  if([-1,1].some(s=>[1,2,3,4,5,6,7,8].some(k=>px[at(x+s*k,y+s*8)]<v+35)))continue
+  let n=0,sx=0,sy=0
+  for(let j=-6;j<=6;j++)for(let k=-6;k<=6;k++){
+   if(px[at(x+k,y+j)]<v+38){n++;sx+=x+k;sy+=y+j}
+  }
+  if(n<32||n>132||dots.some(p=>Math.hypot(p.x-x,p.y-y)<6))continue
+  dots.push({x:sx/n,y:sy/n})
+  if(dots.length>50)return null
+ }
+ let best=null,score=0
+ for(const a of dots)for(const b of dots){
+  const span=b.x-a.x,m=(b.y-a.y)/span
+  if(span<31||span>68||Math.abs(m)>.95)continue
+  const c=a.y-m*a.x,lean=-m/(1+m*m),width=span*2.52
+  const sample=(x,h)=>{
+   const u=x+lean*h,y=m*u+c+h
+   if(u<1||u>598||y<1||y>448)return -1
+   return at(u,y)
+  }
+  // A distinct colour change must persist across the heel.
+  let boundary=0,heel
+  for(let x=a.x-span*1.12;x<a.x-span*.56;x++){
+   let contrast=0
+   for(let h=-.32*width;h<=width*.32;h+=4){
+    const l=sample(x-5,h),r=sample(x+5,h)
+    if(l>=0&&r>=0)contrast+=Math.min(px[l+1],px[sample(x-9,h)+1])-Math.max(px[r+1],px[sample(x+9,h)+1])
+   }
+   if(contrast>boundary){boundary=contrast;heel=x}
+  }
+  if(boundary<width*6)continue
+  // String ridges remain parallel in the projected coordinate system.
+  const profile=[]
+  for(let h=-Math.round(width*.49);h<=width*.49;h++){
+   let sum=0
+   for(let x=a.x-span*.43;x<b.x+span*.34;x+=2)sum+=px[sample(x,h)+1]
+   profile.push(sum/(span*.885))
+  }
+  let ridges=0
+  for(let gap=width*.14;gap<width*.21;gap+=.5)for(let off=-5;off<=5;off++){
+   let hits=0
+   for(let s=0;s<6;s++){
+    const k=Math.round(profile.length/2+off+(s-2.5)*gap)
+    if(Math.abs(profile[k]-(profile[k-3]+profile[k+3])/2)>7)hits++
+   }
+   ridges=Math.max(ridges,hits)
+  }
+  if(ridges<4)continue
+  for(let q=1.04;q<=1.075;q+=.002){
+   const wires=Array.from({length:22},(_,i)=>a.x+span*(q**(19.5-i)-1)/(q*q-1))
+   let hits=0,weight=0
+   for(let f=21;f>=11;f--){
+    const u=wires[f-1]
+    let peak=0,delta=0
+    for(let dx=-3;dx<=3;dx++){
+     let contrast=0,count=0
+     for(let h=-.42*width;h<=.41*width;h+=3){
+      const i=sample(u+dx,h)
+      if(i<24||i>=px.length-24)continue
+      contrast+=Math.min(px[i-20]+px[i-19],px[i+20]+px[i+21])-px[i]-px[i+1]
+      count++
+     }
+     const value=contrast/count-4*Math.abs(dx)
+     if(count>=9&&value>peak){peak=value;delta=dx}
+    }
+    if(peak<23)continue
+    if(f>=18)hits++
+    weight+=Math.min(1,peak/70)*(1-.15*Math.abs(delta))
+    wires[f-1]+=delta*.7
+   }
+   const quality=weight-.15*Math.abs(q-1.059)/.01
+   if(hits<4||quality<2.4||quality<=score)continue
+   score=quality
+   const first=wires.findIndex(x=>x<595)+1
+   best={heel,nut:wires[first-1],width,m,c,lean,wires,first,inlays:true,fromHeel:true,wireFit:3,flip}
+  }
+ }
+ // Clip the projection at horizontal letterboxing in screen recordings.
+ if(best){
+  let top=0
+  for(;top<120;top++){
+   let active=0
+   for(let x=20;x<600;x+=12)if(px[at(x,top)]>32)active++
+   if(active>=4)break
+  }
+  if(top<120)best.clipTop=top
+ }
+ return best
 }
