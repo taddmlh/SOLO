@@ -107,6 +107,12 @@ export function instrumentOnly(classic,other,shots,mixed,wire){
   if(mixed.has(i))return null
   const adjacent=[]
   for(let j=i-2;j<=i+2;j++)if(j!==i&&shots[i]===shots[j]&&!mixed.has(j))adjacent.push(j)
+  const g=observation.glints
+  if(g&&adjacent.some(j=>{
+   const b=other[j].glints
+   return b&&Math.abs(g.m-b.m)<.09&&Math.abs(g.c-b.c+350*(g.m-b.m))<12&&
+    Math.abs(g.heel-b.heel)<24&&Math.abs(g.width-b.width)<7
+  }))return g
   const a=classic[i]
   if(a?.fit>=220&&a.score>=6&&a.D>=7&&adjacent.filter(j=>{
    const b=classic[j]
@@ -116,8 +122,8 @@ export function instrumentOnly(classic,other,shots,mixed,wire){
    const width=4.35*D*(1-S*K)
    if(width>0){
     const x=f=>wire(F,D,nut,22-f)-19*K
-    return {heel:x(22),nut:x(0),width,lean:K/(1-S*K),m:S,c:Y-300*S+19*S*K+width/2,
-     wires:Array.from({length:22},(_,k)=>x(k+1)),partial:!nut}
+    return {heel:x(22),nut:x(nut?0:10),width,lean:K/(1-S*K),m:S,c:Y-300*S+19*S*K+width/2,
+     wires:Array.from({length:22},(_,k)=>x(k+1)).slice(nut?0:9),partial:!nut,limited:!nut}
    }
   }
   for(const key of ['nut','angle','outline']){
@@ -405,4 +411,54 @@ export function guitarModel(){
 export function overlayPoint({inlays,width,lean,m,c,flip},x,h){
  const u=x+(h-(inlays?width/2:0))*lean
  return [flip?599-u:u,m*u+c-width/2+h]
+}
+
+// At a grazing angle perspective can cancel most of the increase in
+// fret spacing. Trace glints directly, without assigning fret numbers.
+export function glintGrid(lum,Y,m){
+ if(Math.abs(m)<.16)return null
+ let best=null,score=0
+ const axis=-m/(1+m*m)
+ for(let k=-3;k<=3;k++){
+  const lean=axis+k*.045,peaks=[]
+  for(let x=145;x<570;x++){
+   let sum=0
+   for(let h=4;h<=32;h+=2){
+    const u=Math.round(x+lean*h),y=Math.round(Y+m*(u-300)+h)
+    if(y<24||y>=420)continue
+    const i=y*600+u
+    sum+=lum[i]-(lum[i-2]+lum[i+2])/2
+   }
+   if(sum<135)continue
+   const last=peaks.at(-1)
+   if(last&&x-last.x<6){
+    if(sum>last.sum)peaks[peaks.length-1]={x,sum}
+   }else peaks.push({x,sum})
+  }
+  for(let i=0;i+6<peaks.length;i++){
+   const seed=peaks.slice(i,i+7)
+   const gap=(seed[6].x-seed[0].x)/6
+   if(gap<7||gap>16||seed.some((a,j)=>Math.abs(a.x-seed[0].x-gap*j)>1.6)||
+      seed.filter(p=>p.sum>450).length<5)continue
+   const extend=sign=>{
+    let misses=0
+    while(misses<3&&seed.length<22){
+     const edge=sign>0?seed.at(-1):seed[0]
+     const expected=edge.x+sign*(misses+1)*gap
+     const p=peaks.find(p=>Math.abs(p.x-expected)<2+misses*.65)
+     if(!p){misses++;continue}
+     if(sign>0)seed.push(p);else seed.unshift(p)
+     misses=0
+    }
+   }
+   extend(-1);extend(1)
+   const quality=seed.reduce((s,p)=>s+Math.min(900,p.sum),0)
+   if(quality<=score)continue
+   score=quality
+   const width=Math.min(50,gap*5),wires=seed.map(p=>p.x).reverse()
+   best={m,c:Y-300*m+width/2,width,lean,heel:wires.at(-1),nut:wires[0],
+    partial:true,glints:true,wires}
+  }
+ }
+ return best
 }

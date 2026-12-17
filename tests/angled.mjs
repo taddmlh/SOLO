@@ -202,3 +202,15 @@ for(const flip of [0,1])for(const m of [-.45,0,.6]){
  for(let i=0;i<2;i++)assert.ok(Math.abs((top[i]+bottom[i])/2-center[i])<1e-6)
  assert.deepEqual(overlayPoint({...board,inlays:false},320,0),[center[0],center[1]-26])
 }
+
+import {glintGrid,instrumentOnly} from '../js/board.js'
+const light=new Uint8Array(600*450),slope=-.4,lean=-slope/(1+slope*slope)
+for(let x=310;x<=454;x+=9)for(let h=4;h<=32;h++){
+ const u=Math.round(x+lean*h)
+ light[600*Math.round(186+slope*(u-300)+h)+u]=240
+}
+const glints=glintGrid(light,186,slope)
+assert.ok(glints.partial&&glints.heel>=309&&glints.nut<=455)
+assert.equal(glintGrid(new Uint8Array(light.length),186,slope),null)
+assert.equal(instrumentOnly([], [{glints},{glints}], [0,1],new Set())[0],null)
+assert.equal(instrumentOnly([], [{glints},{glints}], [0,0],new Set())[0],glints)

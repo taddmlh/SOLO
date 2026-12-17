@@ -122,3 +122,23 @@ export function noteTarget(events,t,direction){
   if(e.m&&e.end<=t+.0005&&e.t<t-.0005)return e.t
  }
 }
+
+// A paused decoder may miss seeked. Confirm readiness and the actual
+// media time before accepting a sample. Retry once inside the same frame.
+export async function seekSample(video,time,times,timeout=5000){
+ const ready=()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-time)<.003
+ for(let attempt=0;attempt<2;attempt++){
+  const done=await new Promise((resolve,reject)=>{
+   const finish=()=>{clearTimeout(timer);video.removeEventListener('seeked',check);resolve(ready())}
+   const check=()=>{if(ready())finish()}
+   const timer=setTimeout(finish,timeout)
+   video.addEventListener('seeked',check)
+   try{
+    video.currentTime=attempt?noteSeekTime(times,time,video.duration):time
+    check()
+   }catch(err){clearTimeout(timer);video.removeEventListener('seeked',check);reject(err)}
+  })
+  if(done)return
+ }
+ throw Error('Video seek timed out at '+time.toFixed(3)+'s. Try again.')
+}

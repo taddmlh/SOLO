@@ -49,3 +49,19 @@ for(const e of saved){
 stampNotes(saved,null)
 assert.equal(saved.at(-1).frameEstimated,true)
 assert.equal(saved.at(-1).frameNumber,4)
+
+import {seekSample} from '../js/frames.js'
+class Decoder extends EventTarget{
+ duration=2
+ readyState=2
+ attempts=0
+ get currentTime(){return this.time}
+ set currentTime(t){this.time=t;this.seeking=++this.attempts===1}
+}
+const decoder=new Decoder()
+await seekSample(decoder,.019,times,5)
+assert.equal(decoder.attempts,2)
+assert.equal(frameIndex(times,decoder.currentTime),0)
+const stalled=new Decoder()
+stalled.readyState=0
+await assert.rejects(seekSample(stalled,.04,times,5),/timed out/)
