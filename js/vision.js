@@ -2,6 +2,7 @@
 // canonical 600 x 450, with the nut on the right.
 import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack} from './board.js'
 import {outlineBoard,angledBoard,nutBoard,mapleBoard} from './angled.js'
+import {videoTimeline} from './frames.js'
 import {wideBoards} from './wide.js'
 const clamp=(x,l,h)=>Math.max(l,Math.min(h,x))
 export function wire(F,D,nut,k){
@@ -128,16 +129,18 @@ function changedScene(x,y){
  let hist=x.hist.reduce((s,n,k)=>s+Math.abs(n-y.hist[k]),0)/2/x.a.length
  return distance/x.a.length>42||area/x.a.length>.38||hist>.39&&distance/x.a.length>12
 }
-function fades(scenes,shots){
+function fades(scenes,shots,times){
+ // Test dissolves over a fixed interval, even on high frame rate footage.
+ const stride=times.length>1?Math.max(1,Math.round(.15*(times.length-1)/(times.at(-1)-times[0]))):1
  let mixed=new Set()
- for(let i=0;i+6<scenes.length;i++){
- let a=scenes[i].a,b=scenes[i+6].a,n=0,energy=0
+ for(let i=0;i+6*stride<scenes.length;i++){
+ let a=scenes[i].a,b=scenes[i+6*stride].a,n=0,energy=0
  let dots=[0,0,0,0,0],errors=[0,0,0,0,0]
  for(let k=0;k<a.length;k++){
  let diff=b[k]-a[k];if(Math.abs(diff)<23)continue
  n++;energy+=diff*diff
  for(let l=0;l<5;l++){
- let q=scenes[i+l+1].a[k]-a[k]
+ let q=scenes[i+(l+1)*stride].a[k]-a[k]
  dots[l]+=diff*q;errors[l]+=q*q
  }
  }
@@ -145,7 +148,7 @@ function fades(scenes,shots){
  let weights=dots.map(x=>x/energy)
  let err=errors.reduce((s,x,l)=>s+x/energy-weights[l]**2,0)/5
  if(err>.105||weights.filter(x=>x>.1&&x<.9).length<3||weights.some((x,l)=>x<(weights[l-1]||0)-.06))continue
- for(let l=0;l<5;l++)if(weights[l]>.08&&weights[l]<.92)mixed.add(i+1+l)
+ for(let l=0;l<5;l++)if(weights[l]>.08&&weights[l]<.92)mixed.add(i+(1+l)*stride)
  }
  let ids=[],id=0
  for(let i=0;i<shots.length;i++){
@@ -155,12 +158,10 @@ function fades(scenes,shots){
  return {ids,mixed}
 }
 
-export const cadence=.15
-export const sampleIndex=(t,n)=>clamp(Math.round((t-.05)/cadence),0,n-1)
-export async function scanVideo(duration,dir,sample,progress=()=>{}){
+export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=videoTimeline(null,duration)){
  const guitar=guitarModel(),boards=[],classic=[],samples=[],other=[],scenes=[],cuts=[]
  let shot=0
- if(dir!==2)for(let t=Math.min(.05,duration/2);t<duration;t+=cadence){
+ if(dir!==2)for(const t of timeline){
   const pixels=await sample(t),scene=signature(pixels)
   samples.push(t)
   const cut=changedScene(scenes.at(-1),scene)
@@ -174,7 +175,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{}){
    angle:angledBoard(pixels,dir),outline:outlineBoard(pixels,dir),bands:wideBoards(pixels,dir)})
   progress('Scanning shots and necks',t/duration)
  }
- const {ids:shots,mixed}=fades(scenes,cuts)
+ const {ids:shots,mixed}=fades(scenes,cuts,samples)
  const grids=boardTrack(boards,shots,mixed)
  // A dissolve can still leave multiple measured inlays clearly visible.
  // Keep geometry verified inside the same segment, never transfer pose
@@ -192,7 +193,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{}){
  // shot. Do not learn from interpolated maps or from hand coordinates.
  for(let i=0,j;i<shots.length;i=j){
   let rank=0,index
-  for(j=i;j<shots.length&&shots[j]===shots[i]&&j<i+8;j++){
+  for(j=i;j<shots.length&&shots[j]===shots[i]&&samples[j]-samples[i]<1.2;j++){
    const b=maps[j]
    if(!b?.wires?.length||b.blend||b.heldGrid||b.profileFit||b.limited||b.nut-b.heel<(b.short?45:80))continue
    const quality=(b.twelve!=null?6:0)+(b.partial?0:5)+Math.min(8,b.support||0)+

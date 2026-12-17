@@ -142,3 +142,13 @@ export async function seekSample(video,time,times,timeout=5000){
  }
  throw Error('Video seek timed out at '+time.toFixed(3)+'s. Try again.')
 }
+
+// Presentation order, independent of audio bins and of the refresh rate.
+// A midpoint avoids seeking onto a rounding boundary in the decoder.
+export function videoTimeline(times,duration){
+ if(times?.length)return Array.from(times).filter(t=>t<duration)
+ return Array.from({length:Math.ceil(duration*30)},(_,i)=>i/30)
+}
+export function frameCentre(times,i,duration){
+ return (times[i]+Math.min(duration,times[i+1]??duration))/2
+}

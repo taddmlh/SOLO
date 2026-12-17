@@ -28,12 +28,18 @@ export function boardTrack(raw,shots,mixed){
   if(!a||near.length<2)continue
   // Retain the current pose. Stabilise the dimensionless wire spacing
   // against the other views to avoid camera motion smearing the grid.
-  const peers=[a,...near]
+  // A cropped heel changes the denominator. Use one common set of
+  // peers for every wire so the last two frets cannot swap order.
+  const peers=[a,...near.filter(b=>b.wires.length===a.wires.length)]
   const wires=a.wires.map((x,k)=>{
-   const ratios=peers.filter(b=>b.wires[k]!=null).map(b=>(b.nut-b.wires[k])/(b.nut-b.heel))
+   const ratios=peers.map(b=>(b.nut-b.wires[k])/(b.nut-b.heel))
    return mix(x,a.nut-median(ratios)*(a.nut-a.heel),.75)
   })
-  boards[i]={...a,wires,support:peers.length}
+  const local=[a,...[raw[i-1],raw[i+1]].filter(b=>near.includes(b))]
+  const m=median(local.map(b=>b.m)),width=median(local.map(b=>b.width))
+  const centre=(a.nut+a.heel)/2
+  const c=median(local.map(b=>b.c+centre*b.m))-centre*m
+  boards[i]={...a,wires,support:near.length+1,m,c,width}
  }
  // Only interpolate short gaps that have compatible evidence on both sides.
  for(let i=0;i<boards.length;){
@@ -97,7 +103,7 @@ export function handOnBoard(px,flip,board){
  const slot=wires.findIndex((x,i)=>x<=boundary+.18*((wires[i-1]??nut)-x))
  if(slot<0)return null
  const index=Math.max(1,Math.min(19,slot+1))
- return {...board,hand,index,thumb,edge}
+ return {...board,hand,index,thumb,fingerEdge:edge}
 }
 
 // Keep only repeated instrument detections when a hand cannot be located.
@@ -454,7 +460,8 @@ export function guitarModel(){
 // Inlay and heel detectors measure x at the neck centre. Older maple
 // and outline grids use the top edge. Heights here start at the top.
 export function overlayPoint({inlays,width,lean,m,c,flip,edge,heel,motion},x,h){
- if(edge)h*= (edge.height+edge.slope*(x-heel))/(width*(1-edge.slope*lean))
+ // Saved maple maps through 27.0 used a numeric edge for fingertip x.
+ if(Number.isFinite(edge?.height)&&Number.isFinite(edge?.slope))h*= (edge.height+edge.slope*(x-heel))/(width*(1-edge.slope*lean))
  const u=x+(h-(inlays?width/2:0))*lean
  const v=m*u+c-width/2+h
  if(!motion)return [flip?599-u:u,v]

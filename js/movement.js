@@ -66,8 +66,8 @@ export function trajectory(observations,signals){
 export function reconstruct(rows,frames,gate,samples,shots=[]){
  if(!samples.length||!rows.length)return
  const audio=cues(frames,gate),signals=[]
- const obs=samples.map(t=>{
-  const k=Math.min(rows.length-1,Math.round(t/.03)),r=rows[k]
+ const obs=samples.map((t,i)=>{
+  const k=Math.min(audio.length-1,Math.round(t/.03)),r=rows[i]
   const span=audio.slice(Math.max(0,k-4),k+1)
   signals.push({rest:span.some(s=>s.rest),sweep:span.find(s=>s.sweep)?.sweep,steady:span.filter(s=>s.steady).length>=3})
   if(r[11]==='fade')return null
@@ -103,23 +103,21 @@ export function reconstruct(rows,frames,gate,samples,shots=[]){
   let ttl=-Infinity
   for(let k=0;k<clean.length;k++){
    const i=sign===1?k:clean.length-1-k
-   if(clean[i])ttl=Math.max(ttl,k+(clean[i].weight>=5?40:9))
-   distance[i]=Math.min(distance[i],k-ttl)
+   if(clean[i])ttl=Math.max(ttl,sign*samples[i]+(clean[i].weight>=5?6:1.35))
+   distance[i]=Math.min(distance[i],sign*samples[i]-ttl)
   }
  }
  const path=trajectory(clean,signals)
- let j=0,lo
+ let lo
  for(const [i,r] of rows.entries()){
-  const t=i*.03
-  while(j+1<samples.length&&samples[j+1]<=t)j++
-  const u=Math.max(0,Math.min(1,(t-samples[j])/.15)),k=Math.min(samples.length-1,j+Number(u>=.5))
+  const t=samples[i],k=i
   if(distance[k]>0){
    r[18]={raw:obs[k]?.fret??null,position:null,cue:'',observed:false}
    r[2]=r[4]=r[5]=r[8]=null;r[6]=true;r[11]='audio';lo=null;continue
   }
-  const pos=path[j]+u*((path[j+1]??path[j])-path[j])
+  const pos=path[k]
   const observed=clean[k],confirmed=observed&&Math.abs(observed.fret-pos)<1.5
-  const cue=audio[i]
+  const cue=audio[Math.min(audio.length-1,Math.round(t/.03))]||{}
   r[18]={raw:obs[k]?.fret??null,position:+pos.toFixed(2),cue:cue.sweep>0?'Rising sweep':cue.sweep<0?'Falling sweep':cue.rest?'Phrase gap':cue.steady?'Steady pitch':'',observed:!!confirmed}
   if(lo==null||Math.abs(lo-pos)>.64)lo=Math.round(pos)
   if(r[8]&&r[4]!==lo){

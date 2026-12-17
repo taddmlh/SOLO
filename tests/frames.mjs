@@ -65,3 +65,9 @@ assert.equal(frameIndex(times,decoder.currentTime),0)
 const stalled=new Decoder()
 stalled.readyState=0
 await assert.rejects(seekSample(stalled,.04,times,5),/timed out/)
+
+import {videoTimeline,frameCentre} from '../js/frames.js'
+const vfr=videoTimeline(new Float64Array([0,.01,.026,.052,.09,.101,.14]),.14)
+assert.deepEqual(vfr,[0,.01,.026,.052,.09,.101])
+for(let i=0;i<vfr.length;i++)assert.equal(frameIndex(vfr,frameCentre(vfr,i,.14)),i)
+assert.equal(videoTimeline(null,1).length,30)
