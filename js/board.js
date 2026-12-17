@@ -158,6 +158,12 @@ export function instrumentOnly(classic,other,shots,mixed,wire){
      wires:Array.from({length:22},(_,k)=>x(k+1)).slice(nut?0:9),partial:!nut,limited:!nut}
    }
   }
+  const short=observation.short
+  if(short&&adjacent.some(j=>{
+   const b=other[j].short
+   return b&&Math.abs(b.m-short.m)<.13&&Math.abs(b.c-short.c+short.heel*(b.m-short.m))<16&&
+    Math.min(b.nut,short.nut)-Math.max(b.heel,short.heel)>15
+  }))return short
   for(const key of ['nut','angle','outline']){
    const b=observation[key]
    if(!b)continue
@@ -284,7 +290,14 @@ export function inlayHand(px,board){
  const hand=median(contacts)
  const fingers=contacts.filter(x=>Math.abs(x-hand)<width)
  const above=thumbs.filter(x=>Math.abs(x-hand)<width*1.12)
- if(fingers.length<width*.4||above.length<width*.12||above.length>width*.75)return board
+ if(fingers.length<width*.4)return board
+ // In a cropped view the thumb can be outside the image. A local
+ // shadow with palm below gives a weaker, unconfirmed hand region.
+ if(above.length<width*.12||above.length>width*.75){
+  const centre=wires.findIndex(x=>x<hand)+1
+  if(contacts.length>1.55*width||centre<=board.first+1||centre>21)return board
+  return {...board,shadow:centre-1.5}
+ }
  const thumb=median(above),edge=fingers[Math.floor(.74*fingers.length)]
  const index=wires.findIndex(x=>x<edge)+1
  if(index<=board.first||index>19||Math.abs(thumb-edge)>width*.7)return board
@@ -440,10 +453,13 @@ export function guitarModel(){
 
 // Inlay and heel detectors measure x at the neck centre. Older maple
 // and outline grids use the top edge. Heights here start at the top.
-export function overlayPoint({inlays,width,lean,m,c,flip,edge,heel},x,h){
+export function overlayPoint({inlays,width,lean,m,c,flip,edge,heel,motion},x,h){
  if(edge)h*= (edge.height+edge.slope*(x-heel))/(width*(1-edge.slope*lean))
  const u=x+(h-(inlays?width/2:0))*lean
- return [flip?599-u:u,m*u+c-width/2+h]
+ const v=m*u+c-width/2+h
+ if(!motion)return [flip?599-u:u,v]
+ const {a,b,tx,ty}=motion,X=a*u-b*v+tx
+ return [flip?599-X:X,b*u+a*v+ty]
 }
 
 // At a grazing angle perspective can cancel most of the increase in
