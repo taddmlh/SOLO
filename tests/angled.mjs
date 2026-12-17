@@ -192,3 +192,13 @@ for(let y=0;y<360;y++)for(let x=0;x<480;x++){
 for(let n=0;n<3;n++)assert.ok(zoomModel.read(wide,0,0))
 const zoomed=zoomModel.read(pickupView(0,true,true,true),0,1)
 assert.ok(zoomed?.profileFit&&Math.abs(zoomed.wires[20]-320)<3)
+
+import {overlayPoint} from '../js/board.js'
+for(const flip of [0,1])for(const m of [-.45,0,.6]){
+ const board={inlays:true,m,c:280,lean:-m/(1+m*m),width:52,flip}
+ const top=overlayPoint(board,320,0),bottom=overlayPoint(board,320,52)
+ const center=overlayPoint(board,320,26)
+ assert.deepEqual(center,[flip?279:320,m*320+280])
+ for(let i=0;i<2;i++)assert.ok(Math.abs((top[i]+bottom[i])/2-center[i])<1e-6)
+ assert.deepEqual(overlayPoint({...board,inlays:false},320,0),[center[0],center[1]-26])
+}

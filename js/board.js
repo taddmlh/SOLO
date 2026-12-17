@@ -399,3 +399,10 @@ export function guitarModel(){
   return inlayHand(px,board)
  }}
 }
+
+// Inlay and heel detectors measure x at the neck centre. Older maple
+// and outline grids use the top edge. Heights here start at the top.
+export function overlayPoint({inlays,width,lean,m,c,flip},x,h){
+ const u=x+(h-(inlays?width/2:0))*lean
+ return [flip?599-u:u,m*u+c-width/2+h]
+}

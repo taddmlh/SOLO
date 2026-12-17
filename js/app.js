@@ -1,4 +1,4 @@
-import {guitarModel,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
+import {overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,handOnBoard} from './board.js'
 import {movieIndex,frameTimes,frameTarget} from './frames.js'
 import {outlineBoard,angledBoard,nutBoard,silhouette,mapleBoard,nutView,nutPositions,constrainNut,angled,upperLines,recoverRun} from './angled.js'
 import {anchorTrack,markPhrases} from './phrases.js'
@@ -1672,10 +1672,7 @@ function drawOverlay(t){
  const boardMap=d?.[15]?.maple?d[15]:d?.[17]
  if(boardMap&&!geo){
   const {heel,nut,m,c,width,lean,wires,flip,thumb,hand,index}=boardMap
-  const point=(x,h)=>{
-   const u=x+h*lean
-   return [flip?599-u:u,m*u+c-width/2+h]
-  }
+  const point=(x,h)=>overlayPoint(boardMap,x,h)
   const line=(a,b)=>{oc.beginPath();oc.moveTo(...a);oc.lineTo(...b);oc.stroke()}
   oc.save()
   if(boardMap.clipTop){oc.beginPath();oc.rect(0,boardMap.clipTop,600,450-boardMap.clipTop);oc.clip()}
@@ -1717,7 +1714,8 @@ function drawOverlay(t){
    oc.strokeStyle='#8df6ce';oc.beginPath()
    oc.arc(flip?599-hand:hand,m*hand+c,width*.57,0,Math.PI*2);oc.stroke()
    if(thumb!=null){
-    oc.fillStyle='#ffbf77';oc.beginPath();oc.arc(...point(thumb,-5),4,0,Math.PI*2);oc.fill()
+    oc.fillStyle='#ffbf77';oc.beginPath();// Saved inlay thumbs include a half-width offset from the original renderer.
+    oc.arc(...point(boardMap.inlays?thumb-width*lean/2:thumb,-5),4,0,Math.PI*2);oc.fill()
    }
   }
   oc.restore();return
@@ -2125,7 +2123,7 @@ $('clear').onclick=()=>{A=B=null;$('range').textContent='Mark the start and end 
 $('edit').onclick=()=>{v.pause();editing=!editing;dirty=true}
 board.onclick=e=>{if(!editing||!events[idx])return;let s=clamp(Math.round((e.offsetY*300/board.clientHeight-56)/40),0,5),f=clamp(Math.round((e.offsetX*1600/board.clientWidth-82)/66),0,22);history.push([idx,events[idx]]);events[idx]={...events[idx],s,f,m:strings[s]+f,fixed:true};editing=false;infer()}
 $('undo').onclick=()=>{let h=history.pop();if(h){events[h[0]]=h[1];infer()}}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'26.0',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['start,end,note,string,fret,finger_suggestion,corrected,note_id,analysis_version,mix_chord,guitar_shape,triplet_position\n'+events.filter(e=>e.m).flatMap(e=>[e,...(e.extra||[])].map(p=>[e.t.toFixed(3),e.end.toFixed(3),name(p.m),p.s+1,p.f,p.finger||'',!!e.fixed,e.id,'26.1',chordName(chordAt(e.t)),e.arp?e.arp.label+' arpeggio':e.shape||'',e.triplet?e.triplet.slot+1:''].join(','))).join('\n')],{type:'text/csv'}));a.download='SOLO.csv';a.click()}
 $('file').onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=''}
 $('clearStem').onclick=()=>{$('stem').value=''}
 $('shapes').onchange=()=>{if(!busy&&!separating&&data.length){if(events.some(e=>e.fixed))infer();else refreshRows()}}
@@ -2245,7 +2243,7 @@ async function saveStudy(copy=false){
  let name=studyTitle||(demo?'Study '+(second?'2':'1'):blob.name||'Video')
  const fixes=events.filter(e=>e.fixed).map(({t,s,f,m})=>({t,s,f,m,fixed:true}))
  const key=copy?crypto.randomUUID():studyKey
- const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'26.0',tracking:true,hasMap}
+ const meta={name,key,updated:Date.now(),fresh:freshStudy,version:'26.1',tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
  await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
  navigator.storage?.persist?.().catch(()=>{})
@@ -2435,7 +2433,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='26.0')return message('SOLO 26.0 is current.')
+ if(live.version==='26.1')return message('SOLO 26.1 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
