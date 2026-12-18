@@ -2059,7 +2059,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.6'
+const currentModel='27.7'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2321,7 +2321,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.6')return message('SOLO 27.6 is current.')
+ if(live.version==='27.7')return message('SOLO 27.7 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2386,12 +2386,23 @@ function refreshValidation(){
  $('showRaw').disabled=!rawTrack
  $('showRaw').parentElement.title=rawTrack?'First-pass candidates before fusion':'Raw candidates exist only right after Reanalyse'
  $('markCount').textContent=annotations.length?annotations.length+' marked':''
+ for(const id of ['prevMark','nextMark','mvPrevMark','mvNextMark'])$(id).disabled=!annotations.length
 }
 strip.onclick=e=>{
  if(!frameTrack)return
  const r=strip.getBoundingClientRect(),t=(e.clientX-r.left)/r.width*(v.duration||0)
  goToFrame(frameIndex(frameTrack.times,t))
 }
+// Step through frames that already carry a mark, in time order.
+function goToMark(direction){
+ if(!frameTrack||!annotations.length)return
+ const here=visualIndex(navigationTime())
+ const frames=annotations.map(a=>frameIndex(frameTrack.times,a.t+1e-6))
+ const target=direction>0?frames.find(i=>i>here):frames.findLast(i=>i<here)
+ if(target!=null)goToFrame(target)
+}
+$('prevMark').onclick=$('mvPrevMark').onclick=()=>goToMark(-1)
+$('nextMark').onclick=$('mvNextMark').onclick=()=>goToMark(1)
 $('prevWeak').onclick=()=>{if(frameTrack)goToFrame(nextWeak(frameTrack.rows,visualIndex(v.currentTime),-1))}
 $('nextWeak').onclick=()=>{if(frameTrack)goToFrame(nextWeak(frameTrack.rows,visualIndex(v.currentTime),1))}
 
@@ -2661,6 +2672,8 @@ document.addEventListener('keydown',e=>{
  else if(e.key==='+'||e.key==='='){$('mvIn').click()}
  else if(e.key==='-'){$('mvOut').click()}
  else if(e.key==='0'){$('mvFit').click()}
+ else if(e.key==='['){goToMark(-1)}
+ else if(e.key===']'){goToMark(1)}
 },true)
 $('boot').hidden=true
 $('status').textContent='Open a video or import studies';$('run').disabled=true
