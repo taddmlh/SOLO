@@ -1,3 +1,4 @@
+import {noteTrail} from './trail.js'
 import {overlayPoint,handOnBoard} from './board.js'
 import {wire,scanVideo,gridSource,edgeContact} from './vision.js'
 import {reconstruct} from './movement.js'
@@ -1649,32 +1650,35 @@ tab.onclick=e=>{
  v.pause();if(B!=null&&(hit.t<A||hit.t>=B))$('clear').click();seekPaused(noteSeekTime(timestamps,hit.t,v.duration))
 }
 
-// Always use musical order, including after a seek or a loop restart.
 function drawNoteLink(i,t,dx,dy){
- const current=events[i]
- if(!current?.m||current.s<0||t<current.t||t>=current.end)return
- let j=i-1
- while(j>=0&&!events[j].m)j--
- const previous=events[j]
- if(!previous||previous.s<0)return
- const x=82+66*previous.f,y=56+40*previous.s
- const u=82+66*current.f+dx,v=56+40*current.s+dy
- const repeat=previous.f===current.f&&previous.s===current.s
+ const active=events[i]
+ const links=noteTrail(events,i,t)
+ if(!links.length)return
  ctx.save()
  ctx.lineCap='round'
- // A dark keyline keeps the link legible along a string and on scale dots.
- for(const [ink,width] of [['#141721',10],['#ff765e',5]]){
-  ctx.strokeStyle=ink;ctx.lineWidth=width
-  ctx.beginPath()
-  if(repeat){
-   ctx.arc(u,v,26,0,2*Math.PI)
-  }else{
-   ctx.moveTo(x,y);ctx.lineTo(u,v)
-  }
-  ctx.stroke()
-  if(!repeat){
-   ctx.beginPath();ctx.arc(x,y,width===10?10:7,0,2*Math.PI)
-   ctx.fillStyle=ink;ctx.fill()
+ for(const {source,target,progress,alpha} of links){
+  const x=82+66*source.f+(source===active?dx:0)
+  const y=56+40*source.s+(source===active?dy:0)
+  const u=82+66*target.f+(target===active?dx:0)
+  const v=56+40*target.s+(target===active?dy:0)
+  const repeat=source.f===target.f&&source.s===target.s
+  const tipX=x+(u-x)*progress,tipY=y+(v-y)*progress
+  ctx.globalAlpha=alpha
+  for(const [ink,width] of [['#141721',10],['#ff765e',5]]){
+   ctx.strokeStyle=ink;ctx.fillStyle=ink;ctx.lineWidth=width
+   ctx.beginPath()
+   if(repeat){
+    ctx.arc(tipX,tipY,26,-Math.PI/2,2*Math.PI*progress-Math.PI/2)
+   }else{
+    ctx.moveTo(x,y);ctx.lineTo(tipX,tipY)
+   }
+   ctx.stroke()
+   if(!repeat){
+    ctx.beginPath();ctx.arc(x,y,width===10?10:7,0,2*Math.PI);ctx.fill()
+    if(progress<1){
+     ctx.beginPath();ctx.arc(tipX,tipY,width===10?9:6,0,2*Math.PI);ctx.fill()
+    }
+   }
   }
  }
  ctx.restore()
@@ -2006,7 +2010,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.2'
+const currentModel='27.3'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2266,7 +2270,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.2')return message('SOLO 27.2 is current.')
+ if(live.version==='27.3')return message('SOLO 27.3 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
