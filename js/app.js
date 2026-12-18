@@ -8,9 +8,10 @@ import {anchorTrack,markPhrases} from './phrases.js'
 import {calibrateMotion,followWrist,wideNeck,stableNecks,constrainWide,roughHints} from './wide.js'
 import {thumbBass,ringingGrip,bridgePitch,mapGrip,slideRegister,keyFit,joinStops,lines,shapeHints,scoreGrip,chooseGrip} from './shapes.js'
 import {chords} from './chords.js'
+import {STATUS,HAND,frameStatus,handStatus,nextWeak,wireSegment,segmentError,summary} from './validate.js'
 
 const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
-let frameTrack=null
+let frameTrack=null,rawTrack=null,annotations=[],marking=false,pendingMark=[]
 let data=[],events=[],history=[],A=null,B=null,editing=false,busy=false,demo=true,url,idx=-1,dirty=true
 let concertMovie,embedded,pcm
 function spectrum(s,k){
@@ -604,6 +605,8 @@ async function analyse(blob,calibrate=false,stem=null){
  }
  const {samples,shots,mixed,classic,other,grids,maps,track:trackBoard}=await scanVideo(v.duration,dir,sample,
   (label,n)=>$('status').textContent=label+' · '+Math.round(n*100)+'%',timeline)
+ // Raw detector output for validation. Kept in memory only, never saved.
+ rawTrack=samples.map((_,i)=>({classic:classic[i],grid:grids[i],glints:other[i].glints,short:other[i].short,inlays:other[i].inlays,angle:other[i].angle,nut:other[i].nut,outline:other[i].outline}))
  // Re-read pixels only after the entire instrument track has been resolved.
  // Keep geometry and small hand estimates, never the decoded movie in RAM.
  for(let i=0;i<samples.length;i++){
@@ -735,7 +738,7 @@ async function analyse(blob,calibrate=false,stem=null){
   return r
  })
  reconstruct(visual,frames,threshold,samples,shots)
- frameTrack=visual.length?{times:samples,rows:visual,estimated:!timestamps}:null
+ frameTrack=visual.length?{times:samples,rows:visual,estimated:!timestamps,annotations}:null
  let rows=frames.map(([f,p],i)=>{
  const r=visual[frameIndex(samples,i*.03)]?.slice()??Array(19).fill(null)
  if(!visual.length){r[6]=true;r[11]='audio'}
@@ -1213,7 +1216,8 @@ async function load(file,re=false,prime=true,saved=null){
  let stem=null
  cancelNavigation();discardFrame()
 
- if(!re){$('stem').value='';dataWasConcert=false}
+ if(!re){$('stem').value='';dataWasConcert=false;annotations=saved?.frameTrack?.annotations??[]}
+ rawTrack=null;pendingMark=[]
  const selected=$('stem').files?.[0]
  if(selected&&re){
  busy=true;v.pause()
@@ -1268,6 +1272,8 @@ async function load(file,re=false,prime=true,saved=null){
  trackingVersion=saved?(saved.trackingVersion||'unknown'):currentModel
  hasMap=(frameTrack?.rows??data).some(d=>d[7]||d[15]||d[17])
  $('showmap').checked=trackDirection!==2
+ if(frameTrack)frameTrack.annotations=annotations
+ refreshValidation()
  analysisOffset=Number($('tune').value)/100
  if(saved?.rendered){
   ;({events,curve,bends,slides,vib,vibratos}=saved.rendered)
@@ -1370,20 +1376,59 @@ function visualIndex(t){
 function visualRow(t){
  return (frameTrack?.rows??data)[visualIndex(t)]
 }
+// Draw in 600 x 450 analysis units on a backing store sized to the
+// displayed video, so lines stay sharp on large and high density screens.
+function fitOverlay(){
+ if(!v.videoWidth||!v.clientWidth)return
+ const scale=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight)
+ const w=scale*v.videoWidth,h=scale*v.videoHeight,ratio=devicePixelRatio||1
+ Object.assign(overlay.style,{width:w+'px',height:h+'px',left:(v.clientWidth-w)/2+'px',top:(v.clientHeight-h)/2+'px'})
+ const W=Math.max(600,Math.round(w*ratio)),H=Math.max(450,Math.round(h*ratio))
+ if(overlay.width!==W||overlay.height!==H){overlay.width=W;overlay.height=H}
+ oc.setTransform(W/600,0,0,H/450,0,0)
+}
+// Every candidate from the first pass, before fusion, in its own colour.
+const rawColours={classic:'#ff6b6b',grid:'#66f2c3',glints:'#ff5cf0',short:'#ff9ff3',inlays:'#5ce1ff',angle:'#ffa94d',nut:'#ffd43b',outline:'#f8f9fa'}
+function drawRaw(t){
+ const raw=rawTrack?.[visualIndex(t)]
+ if(!raw)return
+ oc.save();oc.lineWidth=1.3;oc.setLineDash([4,2])
+ const line=(a,b)=>{oc.beginPath();oc.moveTo(...a);oc.lineTo(...b);oc.stroke()}
+ for(const [key,b] of Object.entries(raw)){
+  if(!b)continue
+  oc.strokeStyle=rawColours[key]
+  if(key==='classic'){
+   const {F,D,K,Y,S,nut}=b,flip=trackDirection===1
+   const at=(f,r)=>{const x=wire(F,D,nut,22-f),u=x+K*r;return [flip?600-u:u,Y+S*(x-300)+19+r]}
+   for(let f=nut?0:10;f<=22;f++)line(at(f,-19),at(f,4.35*D-19))
+   continue
+  }
+  const board={...b,flip:trackDirection===1}
+  if(!board.width||!Number.isFinite(board.m))continue
+  const ends=[board.heel,board.nut??board.tip].filter(Number.isFinite)
+  if(ends.length===2)for(const h of [0,board.width])line(overlayPoint(board,ends[0],h),overlayPoint(board,ends[1],h))
+  for(const x of board.wires||[])line(overlayPoint(board,x,0),overlayPoint(board,x,board.width))
+ }
+ oc.restore()
+}
 function drawOverlay(t){
  const hint=$('mapNote'),row=visualRow(t)
  const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
-  row?.[17]?.shadow!=null?'Inlays · Hand shadow':row?.[17]?.blend?'Visible inlays · Transition':row?.[17]?.motion?'Tracked · '+row[17].motion.count+' landmarks':row?.[17]?.heldGrid?'Inferred grid':row?.[17]?.glints?(row[17].heldGrid?'Held grid':row[17].anchor!=null?'12th fret · Inlays':row[17].edge?'Visible wires · Perspective':'Visible wires · Partial neck'):row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':!row?.[7]&&!row?.[15]?'No visual lock in this frame':''
- hint.hidden=!$('showmap').checked||!explanation
- if(!hint.hidden&&hint.textContent!==explanation)hint.textContent=explanation
+  row?.[17]?.shadow!=null?'Inlays · Hand shadow':row?.[17]?.blend?'Visible inlays · Transition':row?.[17]?.motion?'Tracked · '+row[17].motion.count+' landmarks':row?.[17]?.heldGrid?'Inferred grid':row?.[17]?.glints?(row[17].heldGrid?'Held grid':row[17].anchor!=null?'12th fret · Inlays':row[17].edge?'Visible wires · Perspective':'Visible wires · Partial neck'):row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':row?.[7]?'Close-up grid · Hand seen':!row?.[15]?'No visual lock in this frame':''
+ const check=markExplanation(t)
+ const text=check?(explanation?explanation+' · ':'')+check:explanation
+ hint.hidden=!($('showmap').checked||marking)||!text
+ if(!hint.hidden&&hint.textContent!==text)hint.textContent=text
+ fitOverlay()
  oc.clearRect(0,0,600,450)
- if(!$('showmap').checked||v.seeking||settling||v.readyState<2)return
+ if(!($('showmap').checked||marking)||v.seeking||settling||v.readyState<2)return
  if(v.paused&&!frameMatches(t)){$('mapNote').hidden=false;$('mapNote').textContent='Waiting for matching frame';return}
- if(v.videoWidth&&v.clientWidth){
- let scale=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight)
- let w=scale*v.videoWidth,h=scale*v.videoHeight
- Object.assign(overlay.style,{width:w+'px',height:h+'px',left:(v.clientWidth-w)/2+'px',top:(v.clientHeight-h)/2+'px'})
- }
+ if($('showmap').checked)drawMap(t)
+ // Raw candidates and marks sit on top of the fused result.
+ if($('showRaw').checked)drawRaw(t)
+ drawMarks(t)
+}
+function drawMap(t){
  let d=visualRow(t),geo=d?.[7]
  const boardMap=d?.[15]?.maple?d[15]:d?.[17]
  if(boardMap&&!geo){
@@ -1839,7 +1884,7 @@ let lastRange='',lastBend=0,lastTech=null;function tick(){
   quick.setAttribute('aria-valuetext',time(t)+' of '+time(d))
  }
  if(!busy){if(views.length&&document.activeElement!==$('shots')&&$('shots').selectedIndex!==shotAt[Math.floor(t/.03)])$('shots').selectedIndex=shotAt[Math.floor(t/.03)]??views.length-1;$('refTime').textContent=stamp(t);let i=events.findIndex(e=>e.end>t);let amt=amount(t);let tech=motion(t,events[i])||vib[Math.floor(t/.03)];let range=data[Math.floor(t/.03+1e-7)]?.slice(4,6).join('-')+'|'+Math.floor(t/.03)+'|'+visualIndex(t);if(range!==lastRange||i!==idx||dirty||amt!==lastBend||tech!==lastTech||tech?.active){lastRange=range;lastTech=tech;idx=i;dirty=false;lastBend=amt;draw(events[i],events.slice(i+1).find(x=>x.m),amt,t);reference(events[i],t)}
- drawOverlay(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
+ drawOverlay(t);drawStrip(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
  w.clearRect(0,0,1600,86);if(A!=null){w.fillStyle='#554733';w.fillRect(A/d*1600,0,((B??d)-A)/d*1600,86)}
  for(let i=0;i<400;i++){let h=Math.min(80,Math.sqrt(data[Math.floor(i*data.length/400)]?.[1]||0)*2);w.fillStyle=i/400<t?'#8df6ce':'#596371';w.fillRect(i*4,43-h/2,3,h)}
  w.fillStyle='#ffbf77';for(let [l,r] of bends)w.fillRect(l/d*1600,81,Math.max(4,(r-l)/d*1600),5)
@@ -2010,7 +2055,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.3'
+const currentModel='27.4'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2018,6 +2063,7 @@ function captureResult(){
   shapes:$('shapes').checked,status:$('status').textContent}
 }
 function restoreResult(r){
+ rawTrack=null;annotations=r.frameTrack?.annotations??[];pendingMark=[]
  ;({data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,history,analysisOffset,
    modelVersion,trackingVersion,freshStudy,hasMap,trackDirection,studyTitle,studyKey,dataWasConcert,baseline,audioMode,chordError}=r)
  $('refStudy').textContent=studyTitle||blob.name||r.status
@@ -2025,6 +2071,7 @@ function restoreResult(r){
  $('chordExport').disabled=!harmony.length
  indexShots(data.map(d=>d.slice()))
  displayPattern(r.pattern);layoutTab();editing=false;dirty=true;idx=-1
+ refreshValidation()
 }
 function trackingControls(){
  $('storeTrack').disabled=!data.length
@@ -2270,7 +2317,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.3')return message('SOLO 27.3 is current.')
+ if(live.version==='27.4')return message('SOLO 27.4 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2279,6 +2326,155 @@ $('update').onclick=guard(async()=>{
  sw.postMessage('activate')
  message('Updating SOLO…')
 })
+// ---- Validation: tracking strip, weak frame navigation and hand-marked checks ----
+const strip=$('trackStrip'),stripPen=strip.getContext('2d')
+let stripCache=null,stripKey=''
+function trackRows(){return frameTrack?.rows??[]}
+function frameTime(i){
+ const times=frameTrack.times
+ return frameTarget(times,times[i],0,v.duration)
+}
+function goToFrame(i){
+ if(busy||i==null||!frameTrack)return
+ v.pause();if(B!=null&&(frameTrack.times[i]<A||frameTrack.times[i]>=B))$('clear').click()
+ v.currentTime=frameTime(i)
+}
+// Top band: board source. Bottom band: hand confidence. White ticks: marked frames.
+function renderStrip(){
+ const rows=trackRows(),ratio=devicePixelRatio||1
+ const W=Math.max(1,Math.round(strip.clientWidth*ratio)),H=Math.round(24*ratio)
+ const key=W+'/'+rows.length+'/'+(frameTrack?.times?.length||0)+'/'+annotations.length+'/'+v.duration
+ if(stripCache&&key===stripKey)return stripCache
+ stripKey=key
+ stripCache=document.createElement('canvas');stripCache.width=W;stripCache.height=H
+ const g=stripCache.getContext('2d'),d=v.duration||1
+ g.fillStyle='#14181e';g.fillRect(0,0,W,H)
+ if(!rows.length)return stripCache
+ const times=frameTrack.times
+ for(let i=0;i<rows.length;i++){
+  const x=Math.floor(times[i]/d*W),x2=Math.max(x+1,Math.floor((times[i+1]??d)/d*W))
+  g.fillStyle=STATUS[frameStatus(rows[i])].colour;g.fillRect(x,0,x2-x,H*.62)
+  g.fillStyle=HAND[handStatus(rows[i])].colour;g.fillRect(x,H*.68,x2-x,H*.32)
+ }
+ g.fillStyle='#fff'
+ for(const a of annotations){const x=Math.floor(a.t/d*W);g.fillRect(x,0,Math.max(1,ratio),H*.3)}
+ return stripCache
+}
+function drawStrip(t){
+ if(strip.hidden||$('validation').hidden)return
+ const cache=renderStrip()
+ if(strip.width!==cache.width||strip.height!==cache.height){strip.width=cache.width;strip.height=cache.height}
+ stripPen.drawImage(cache,0,0)
+ const x=Math.round(t/(v.duration||1)*strip.width)
+ stripPen.fillStyle='#ffbf77';stripPen.fillRect(x-1,0,Math.max(2,devicePixelRatio||1),strip.height)
+}
+function stripChanged(){stripKey=''}
+function refreshValidation(){
+ const rows=trackRows()
+ $('validation').hidden=!rows.length
+ stripChanged()
+ if(!rows.length)return
+ const counts=summary(rows),total=rows.length
+ $('trackLegend').textContent=Object.keys(STATUS).filter(k=>counts[k]).map(k=>STATUS[k].label+' '+Math.round(100*counts[k]/total)+'%').join(' · ')
+ $('showRaw').disabled=!rawTrack
+ $('showRaw').parentElement.title=rawTrack?'First-pass candidates before fusion':'Raw candidates exist only right after Reanalyse'
+ $('markCount').textContent=annotations.length?annotations.length+' marked':''
+}
+strip.onclick=e=>{
+ if(!frameTrack)return
+ const r=strip.getBoundingClientRect(),t=(e.clientX-r.left)/r.width*(v.duration||0)
+ goToFrame(frameIndex(frameTrack.times,t))
+}
+$('prevWeak').onclick=()=>{if(frameTrack)goToFrame(nextWeak(frameTrack.rows,visualIndex(v.currentTime),-1))}
+$('nextWeak').onclick=()=>{if(frameTrack)goToFrame(nextWeak(frameTrack.rows,visualIndex(v.currentTime),1))}
+
+// A mark records what is really on screen: guitar hidden, or one or two
+// fret wires traced across the neck, plus the fret under the index finger.
+function markAt(t){
+ if(!frameTrack)return null
+ const i=visualIndex(t)
+ return annotations.find(a=>frameIndex(frameTrack.times,a.t+1e-6)===i)
+}
+function storeMark(update){
+ if(!frameTrack||!v.paused)return message('Pause on a frame to mark it.')
+ const i=visualIndex(v.currentTime),t=frameTrack.times[i]
+ let mark=markAt(v.currentTime)
+ if(!mark){mark={t,visible:true,wires:[]};annotations.push(mark);annotations.sort((a,b)=>a.t-b.t)}
+ update(mark)
+ if(!mark.visible){mark.wires=[];delete mark.hand}
+ if(mark.visible&&!mark.wires.length&&!Number.isFinite(mark.hand))annotations.splice(annotations.indexOf(mark),1)
+ frameTrack.annotations=annotations
+ refreshValidation();dirty=true
+}
+function setMarking(on){
+ marking=on;pendingMark=[]
+ $('annotate').setAttribute('aria-pressed',String(on))
+ $('annotator').hidden=!on
+ overlay.style.pointerEvents=on?'auto':'none';overlay.style.cursor=on?'crosshair':''
+ if(on)v.pause()
+ dirty=true
+}
+$('annotate').onclick=()=>setMarking(!marking)
+overlay.onclick=e=>{
+ if(!marking||!frameTrack)return
+ if(!v.paused)return v.pause()
+ const r=overlay.getBoundingClientRect()
+ pendingMark.push([+((e.clientX-r.left)/r.width*600).toFixed(1),+((e.clientY-r.top)/r.height*450).toFixed(1)])
+ if(pendingMark.length===2){
+  const existing=markAt(v.currentTime)?.wires||[]
+  const fret=Number(existing.length?$('fretB').value:$('fretA').value)
+  const [a,b]=pendingMark;pendingMark=[]
+  storeMark(m=>{m.visible=true;m.wires=m.wires.filter(w=>w.fret!==fret).concat({fret,a,b}).slice(-2)})
+ }
+ dirty=true
+}
+$('handFret').onchange=()=>{
+ const value=$('handFret').value===''?NaN:Number($('handFret').value)
+ storeMark(m=>{m.visible=true;if(Number.isFinite(value))m.hand=value;else delete m.hand})
+}
+$('hiddenGuitar').onclick=()=>storeMark(m=>{m.visible=false})
+$('clearMark').onclick=()=>{pendingMark=[];storeMark(m=>{m.visible=true;m.wires=[];delete m.hand})}
+$('exportCheck').onclick=()=>{
+ if(!frameTrack)return
+ const report={app:'SOLO',analysis:trackingVersion,video:{name:studyTitle||blob?.name||'Video',duration:v.duration,frameTimes:!frameTrack.estimated},
+  direction:trackDirection,times:Array.from(frameTrack.times),rows:frameTrack.rows,annotations}
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:'application/json'}))
+ a.download='SOLO-check-'+(report.video.name.replace(/[^\w.-]+/g,'_'))+'.json';a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+}
+function drawMarks(t){
+ const mark=markAt(t)
+ oc.save();oc.lineWidth=1.6;oc.font='bold 10px monospace';oc.textAlign='center'
+ for(const w of mark?.wires||[]){
+  oc.strokeStyle='#ffffff';oc.setLineDash([])
+  oc.beginPath();oc.moveTo(...w.a);oc.lineTo(...w.b);oc.stroke()
+  const [x,y]=w.a
+  oc.fillStyle='#000c';oc.fillRect(x-9,y-17,18,12);oc.fillStyle='#fff';oc.fillText(w.fret,x,y-8)
+ }
+ oc.fillStyle='#ffffff'
+ for(const p of marking?pendingMark:[]){oc.beginPath();oc.arc(p[0],p[1],3,0,Math.PI*2);oc.fill()}
+ if(mark&&!mark.visible){oc.fillStyle='#000a';oc.fillRect(8,420,140,20);oc.fillStyle='#fff';oc.textAlign='left';oc.fillText('Marked: guitar hidden',14,434)}
+ oc.restore()
+}
+// Compare the marked wires with the analysis at this frame.
+function markExplanation(t){
+ const mark=markAt(t)
+ if(marking&&!mark)return pendingMark.length?'Click the other end of the wire':'Click both ends of fret wire '+$('fretA').value+' across the neck'
+ if(!mark)return ''
+ const row=visualRow(t),status=frameStatus(row)
+ if(!mark.visible)return STATUS[status].weak?'Marked hidden · OK':'Marked hidden · False lock'
+ const parts=mark.wires.map(w=>{
+  const p=wireSegment(row,w.fret)
+  return p?'Fret '+w.fret+' off '+segmentError([w.a,w.b],p).toFixed(1)+' px':'Fret '+w.fret+' unnumbered'
+ })
+ if(Number.isFinite(mark.hand)){
+  const m=row?.[18]?.position??row?.[4]
+  parts.push('Hand '+mark.hand+(Number.isFinite(m)?' vs '+(+m).toFixed(1):' vs none'))
+ }
+ if(marking&&mark.wires.length===1)parts.push('Optional: trace fret '+$('fretB').value)
+ return parts.join(' · ')
+}
 $('boot').hidden=true
 $('status').textContent='Open a video or import studies';$('run').disabled=true
 get('pack','studies').then(restorePack).catch(e=>message(e.message))
