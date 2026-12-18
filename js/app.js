@@ -2059,7 +2059,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.5'
+const currentModel='27.6'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2321,7 +2321,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.5')return message('SOLO 27.5 is current.')
+ if(live.version==='27.6')return message('SOLO 27.6 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2338,10 +2338,13 @@ function frameTime(i){
  const times=frameTrack.times
  return frameTarget(times,times[i],0,v.duration)
 }
+// Go through the player's paused seek so a late decoder frame is
+// requested again and the verified still is captured.
 function goToFrame(i){
  if(busy||i==null||!frameTrack)return
- v.pause();if(B!=null&&(frameTrack.times[i]<A||frameTrack.times[i]>=B))$('clear').click()
- v.currentTime=frameTime(i)
+ stopHold()
+ if(B!=null&&(frameTrack.times[i]<A||frameTrack.times[i]>=B))$('clear').click()
+ seekPaused(frameTime(i))
 }
 // Top band: board source. Bottom band: hand confidence. White ticks: marked frames.
 function renderStrip(){
@@ -2531,8 +2534,15 @@ function renderMarkView(t){
  if(!markOpen)return
  const ratio=devicePixelRatio||1,cw=markCanvas.clientWidth,ch=markCanvas.clientHeight
  const W=Math.round(cw*ratio),H=Math.round(ch*ratio)
- if(v.seeking||v.readyState<2||(v.paused&&!frameMatches(t)))return
- const key=[W,H,v.paused?t:Math.random(),mv.version,annotations.length,pendingMark.length,$('showmap').checked,$('showRaw').checked].join('/')
+ // While paused, draw only the still the player has checked against the
+ // requested frame. The video element can keep showing the previous one.
+ const verified=!v.paused||!still.hidden&&!settling&&frameMatches(t)
+ // If the check never completes, fall back to the video after a moment.
+ if(verified||v.seeking)mv.waiting=null
+ else mv.waiting??=performance.now()
+ const fallback=!verified&&!v.seeking&&mv.waiting!=null&&performance.now()-mv.waiting>900
+ if(v.seeking||v.readyState<2||!verified&&!fallback){$('mvNote').textContent='Loading frame…';mv.key='';return}
+ const key=[W,H,v.paused?t+'/'+frameEpoch+'/'+verified:Math.random(),mv.version,annotations.length,pendingMark.length,$('showmap').checked,$('showRaw').checked].join('/')
  if(key===mv.key)return
  mv.key=key
  if(markCanvas.width!==W||markCanvas.height!==H){markCanvas.width=W;markCanvas.height=H}
@@ -2540,7 +2550,7 @@ function renderMarkView(t){
  mvPen.setTransform(ratio,0,0,ratio,0,0)
  mvPen.fillStyle='#07080a';mvPen.fillRect(0,0,cw,ch)
  mvPen.imageSmoothingQuality='high'
- mvPen.drawImage(v,x0,y0,600*g.sx,450*g.sy)
+ mvPen.drawImage(v.paused&&verified?still:v,x0,y0,600*g.sx,450*g.sy)
  mvPen.save()
  mvPen.setTransform(ratio*g.sx,0,0,ratio*g.sy,ratio*x0,ratio*y0)
  const page=oc
@@ -2557,7 +2567,7 @@ function renderMarkView(t){
  }
  const row=visualRow(t),i=visualIndex(t)
  $('mvTime').textContent='Frame '+(i+1)+(frameTrack?' / '+frameTrack.rows.length:'')+' · '+time(t)+' · '+(mv.z>1.01?mv.z.toFixed(1)+'×':'Fit')
- $('mvNote').textContent=STATUS[frameStatus(row)].label+(markExplanation(t)?' · '+markExplanation(t):'')
+ $('mvNote').textContent=(verified?'':'Frame not confirmed · ')+STATUS[frameStatus(row)].label+(markExplanation(t)?' · '+markExplanation(t):'')
 }
 function openMarkView(){
  if(!frameTrack)return
@@ -2579,8 +2589,8 @@ $('mvClose').onclick=closeMarkView
 $('mvFit').onclick=()=>{mv.z=1;mvClamp()}
 $('mvIn').onclick=()=>mvZoom(1.5,markCanvas.clientWidth/2,markCanvas.clientHeight/2)
 $('mvOut').onclick=()=>mvZoom(1/1.5,markCanvas.clientWidth/2,markCanvas.clientHeight/2)
-$('mvPrev').onclick=()=>{if(frameTrack)goToFrame(Math.max(0,visualIndex(v.currentTime)-1))}
-$('mvNext').onclick=()=>{if(frameTrack)goToFrame(Math.min(frameTrack.rows.length-1,visualIndex(v.currentTime)+1))}
+$('mvPrev').onclick=()=>stepFrame(-1)
+$('mvNext').onclick=()=>stepFrame(1)
 $('mvPrevWeak').onclick=()=>$('prevWeak').click()
 $('mvNextWeak').onclick=()=>$('nextWeak').click()
 markCanvas.addEventListener('wheel',e=>{
