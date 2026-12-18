@@ -2,7 +2,7 @@
 // scoring, and comparison against hand-marked ground truth.
 // Coordinates are the 600 x 450 overlay space, as drawn on screen
 // (already mirrored when the nut is on the left).
-import {overlayPoint} from './board.js'
+import {overlayPoint,numberedBoard} from './board.js'
 import {wire} from './vision.js'
 
 export const STATUS={
@@ -28,11 +28,7 @@ export function boardOf(row){
 
 // Fret numbers are known for full grids, inlay or heel fits and for
 // glint grids anchored on the 12th fret double dots.
-export function numbered(b){
- if(!b?.wires?.length||b.outline)return false
- if(b.anchor!=null||b.inlays)return true
- return !b.partial&&!b.glints&&!b.angled&&!b.short
-}
+export const numbered=numberedBoard
 
 export function frameStatus(row){
  if(!row)return 'none'

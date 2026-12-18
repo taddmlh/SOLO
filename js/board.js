@@ -459,6 +459,14 @@ export function guitarModel(){
 
 // Inlay and heel detectors measure x at the neck centre. Older maple
 // and outline grids use the top edge. Heights here start at the top.
+// Fret numbers are known for full grids, inlay or heel fits and for
+// glint grids anchored on the 12th fret double dots.
+export function numberedBoard(b){
+ if(!b?.wires?.length||b.outline)return false
+ if(b.anchor!=null||b.inlays)return true
+ return !b.partial&&!b.glints&&!b.angled&&!b.short
+}
+
 export function overlayPoint({inlays,width,lean,m,c,flip,edge,heel,motion},x,h){
  // Saved maple maps through 27.0 used a numeric edge for fingertip x.
  if(Number.isFinite(edge?.height)&&Number.isFinite(edge?.slope))h*= (edge.height+edge.slope*(x-heel))/(width*(1-edge.slope*lean))

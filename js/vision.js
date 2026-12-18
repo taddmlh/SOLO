@@ -1,9 +1,10 @@
 // Every video uses the same image-only pipeline. Coordinates are
 // canonical 600 x 450, with the nut on the right.
-import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack} from './board.js'
+import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,numberedBoard} from './board.js'
 import {outlineBoard,angledBoard,nutBoard,mapleBoard} from './angled.js'
 import {videoTimeline} from './frames.js'
 import {wideBoards} from './wide.js'
+import {propagateNumbers,numberFromInlays,withNumbers,extendRun,labelRun} from './numbering.js'
 const clamp=(x,l,h)=>Math.max(l,Math.min(h,x))
 export function wire(F,D,nut,k){
  let base=F+D*(1.052**k-1)/.052
@@ -188,6 +189,10 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   const {hand,index,thumb,shadow,...geometry}=cropped[i]
   return {...geometry,blend:true}
  })
+ {
+  const carried=propagateNumbers(maps,shots,mixed,samples)
+  for(let i=0;i<maps.length;i++)maps[i]=carried.maps[i]
+ }
  const refs=[]
  // Choose a strong calibration view per shot and per stretch of a long
  // shot. Do not learn from interpolated maps or from hand coordinates.
@@ -196,7 +201,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   for(j=i;j<shots.length&&shots[j]===shots[i]&&samples[j]-samples[i]<1.2;j++){
    const b=maps[j]
    if(!b?.wires?.length||b.blend||b.heldGrid||b.profileFit||b.limited||b.nut-b.heel<(b.short?45:80))continue
-   const quality=(b.twelve!=null?6:0)+(b.partial?0:5)+Math.min(8,b.support||0)+
+   const quality=(numberedBoard(b)?10:0)+(b.twelve!=null?6:0)+(b.partial?0:5)+Math.min(8,b.support||0)+
      Math.min(22,b.wires.length-(b.inferred?.length||0))+(b.edge?2:0)
    if(quality>rank){rank=quality;index=j}
   }
@@ -214,14 +219,19 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   groups.get(r.shot).push(r)
  }
  const candidates=samples.map((_,i)=>{
-  if(mixed.has(i)||maps[i]?.wires?.length&&!maps[i].heldGrid)return []
-  const own=groups.get(shots[i])||[]
+  if(mixed.has(i))return []
+  // Wires found without fret numbers can take their numbers from a
+  // numbered view of the same neck, if that view lines up with them.
+  const loose=maps[i]?.wires?.length&&!maps[i].heldGrid
+  if(loose&&numberedBoard(maps[i]))return []
+  const usable=r=>!loose||numberedBoard(maps[r.index])
+  const own=(groups.get(shots[i])||[]).filter(usable)
   const near=[own.findLast(r=>r.index<i),own.find(r=>r.index>i)].filter(Boolean)
   // A recurring camera can propose a template. Its coordinates are never
   // copied unless the current frame independently matches the landmarks.
   let recurring=null,best=14
   for(const r of valid){
-   if(r.shot===shots[i])continue
+   if(r.shot===shots[i]||!usable(r))continue
    const a=scenes[i].a,b=scenes[r.index].a
    let sum=0
    for(let j=0;j<a.length;j+=5)sum+=Math.abs(a[j]-b[j])
@@ -233,8 +243,18 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
  })
  const sources=maps.slice()
  function track(i,pixels){
-  if(!candidates[i].length)return
-  const light=grey(pixels,dir)
+  let light=null
+  if(candidates[i].length)light=grey(pixels,dir),follow(i,light)
+  // Still without fret numbers: read them from the inlay dots.
+  const run=maps[i]
+  if(run?.wires?.length>=6&&!run.heldGrid&&!run.blend&&!run.motion&&!numberedBoard(run)){
+   const found=numberFromInlays(run,light||grey(pixels,dir),0)
+   if(found)maps[i]=withNumbers(run,found.first,{inlays:found.polarity,t:+found.t.toFixed(1)})
+  }
+  const grown=maps[i]
+  if(grown?.anchor!=null&&!grown.motion&&!grown.heldGrid&&!grown.blend)maps[i]=extendRun(grown,light||grey(pixels,dir),0)
+ }
+ function follow(i,light){
   let best=null
   for(const ref of candidates[i]){
    const motion=register(ref.points,light,ref.shot!==shots[i])
@@ -242,9 +262,32 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
    const {hand,index,thumb,shadow,heldGrid,...shape}=sources[ref.index]
    best={...shape,motion,reference:samples[ref.index],recurring:ref.shot!==shots[i]}
   }
-  if(best)maps[i]=best
+  if(!best)return
+  const own=sources[i]
+  if(own?.wires?.length&&!own.heldGrid){
+   const agree=labelRun(own,best)
+   if(!agree)return
+   best.confirmed=agree.numberedFrom
+  }
+  maps[i]=best
  }
- return {samples,shots,mixed,classic,other,grids,maps,track,references:valid.length}
+ // After every frame was read: keep the dot polarity most frames agree
+ // on, then carry the numbers into runs that still have none.
+ function finish(){
+  const votes={bright:0,dark:0}
+  for(const b of maps)if(b?.numberedBy?.inlays)votes[b.numberedBy.inlays]++
+  const keep=votes.bright>=votes.dark?'bright':'dark'
+  for(let i=0;i<maps.length;i++){
+   const b=maps[i]
+   if(!b?.numberedBy?.inlays||b.numberedBy.inlays===keep)continue
+   const {anchor,numberedBy,...run}=b
+   maps[i]=run
+  }
+  const carried=propagateNumbers(maps,shots,mixed,samples)
+  for(let i=0;i<maps.length;i++)maps[i]=carried.maps[i]
+  return votes
+ }
+ return {samples,shots,mixed,classic,other,grids,maps,track,finish,references:valid.length}
 }
 
 // Only one greyscale frame plus small, contrast-normalised patches are

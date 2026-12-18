@@ -17,20 +17,26 @@ const opt=(name,fallback)=>{const i=args.indexOf('--'+name);return i<0?fallback:
 const video=args[0]
 if(!video||video.startsWith('--')){console.error('Usage: node tools/scan.mjs clip.mp4 [--fps 10] [--left] [--out check.json] [--sheet sheet.jpg] [--marks marks.json]');process.exit(1)}
 const fps=Number(opt('fps',10)),dir=args.includes('--left')?1:0
-const work=fs.mkdtempSync(path.join(os.tmpdir(),'solo-scan-')),raw=path.join(work,'frames.rgba')
+const work=fs.mkdtempSync(path.join(os.tmpdir(),'solo-scan-'))
+// --raw frames.rgba --rawfps 30 reuses frames already squashed to 600 x 450 RGBA.
+const rawIn=opt('raw'),rawFps=Number(opt('rawfps',30)),raw=rawIn||path.join(work,'frames.rgba')
 const size=600*450*4
 try{
  // Squash to 600 x 450 exactly as the app's analysis canvas does.
- const decode=spawnSync('ffmpeg',['-v','error','-i',video,'-vf','fps='+fps+',scale=600:450:flags=area','-pix_fmt','rgba','-f','rawvideo',raw],{stdio:'inherit'})
- if(decode.status)throw Error('ffmpeg failed')
- const fd=fs.openSync(raw,'r'),n=Math.floor(fs.fstatSync(fd).size/size)
+ if(!rawIn){
+  const decode=spawnSync('ffmpeg',['-v','error','-i',video,'-vf','fps='+fps+',scale=600:450:flags=area','-pix_fmt','rgba','-f','rawvideo',raw],{stdio:'inherit'})
+  if(decode.status)throw Error('ffmpeg failed')
+ }
+ const fd=fs.openSync(raw,'r'),total=Math.floor(fs.fstatSync(fd).size/size),step=rawIn?rawFps/fps:1
+ const n=Math.floor(total/step)
  const times=Array.from({length:n},(_,i)=>i/fps)
- const read=i=>{const b=Buffer.alloc(size);fs.readSync(fd,b,0,size,i*size);return new Uint8ClampedArray(b.buffer,b.byteOffset,size)}
+ const read=i=>{const b=Buffer.alloc(size);fs.readSync(fd,b,0,size,Math.min(total-1,Math.round(i*step))*size);return new Uint8ClampedArray(b.buffer,b.byteOffset,size)}
  const sample=async t=>read(Math.min(n-1,Math.round(t*fps)))
  const started=Date.now()
  let last=''
  const scan=await scanVideo(n/fps,dir,sample,(label,p)=>{const k=label+Math.round(p*100);if(k!==last){last=k;process.stderr.write('\r'+label+' '+Math.round(p*100)+'%   ')}},times)
  for(let i=0;i<n;i++)if(!scan.mixed.has(i))scan.track(i,read(i))
+ scan.finish()
  process.stderr.write('\r'+' '.repeat(40)+'\r')
  const rows=times.map((_,i)=>{
   const r=Array(19).fill(null)

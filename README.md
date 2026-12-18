@@ -29,4 +29,14 @@ After an analysis, the strip under the seek bar shows every video frame. The top
 
 Score an export with `node tools/score.mjs SOLO-check-clip.json`. To score a new analysis against older marks, pass both files: `node tools/score.mjs marks.json new.json`. The report gives grid coverage on visible frames, false locks on hidden frames, wire error in pixels and in frets, and hand error in frets.
 
-`node tools/scan.mjs clip.mp4 --fps 10 --sheet sheet.jpg --out scan.json` runs the first-pass board tracker without a browser (needs ffmpeg) and writes a contact sheet of overlays. Add `--marks SOLO-check-clip.json` to score it. Hand tracking and audio stay in the app, so this measures board geometry only. Keep test clips out of the repository.
+`node tools/scan.mjs clip.mp4 --fps 10 --sheet sheet.jpg --out scan.json` runs the first-pass board tracker without a browser (needs ffmpeg) and writes a contact sheet of overlays. Add `--marks SOLO-check-clip.json` to score it. Hand tracking and audio stay in the app, so this measures board geometry only. Keep test clips out of the repository. To reuse frames that were already decoded to 600 × 450 RGBA, pass `--raw frames.rgba --rawfps 30`.
+
+### Fret numbers for wire runs
+
+Several detectors find a regular run of fret wires without knowing which frets they are (yellow in the strip). Since 28.0 the analysis numbers them in three ways, all checked before they are kept:
+
+1. **From the same shot.** A run that lines up wire for wire with a numbered grid up to half a second earlier or later takes its numbers. A run sitting a whole fret away does not match, so a one-fret slip cannot pass. The same check lets a tracked reference frame number a run.
+2. **From the inlay dots.** The cells between wires are searched for small dots and matched against the standard pattern (3, 5, 7, 9, 12, 15, 17, 19, 21, 24). The dot colour (light on rosewood, dark on maple) the most frames agree on is kept for the whole video.
+3. **Toward the nut.** A numbered run then grows one fret at a time while the next wire is really visible where the spacing predicts it. Unseen wires are never added.
+
+The code is in `js/numbering.js`, with tests in `tests/numbering.mjs`.
