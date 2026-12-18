@@ -1216,7 +1216,7 @@ async function load(file,re=false,prime=true,saved=null){
  let stem=null
  cancelNavigation();discardFrame()
 
- if(!re){$('stem').value='';dataWasConcert=false;annotations=saved?.frameTrack?.annotations??[]}
+ if(!re){$('stem').value='';dataWasConcert=false;annotations=saved?.frameTrack?.annotations??[];markState=''}
  rawTrack=null;pendingMark=[]
  const selected=$('stem').files?.[0]
  if(selected&&re){
@@ -2059,7 +2059,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.8'
+const currentModel='27.9'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2321,7 +2321,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.8')return message('SOLO 27.8 is current.')
+ if(live.version==='27.9')return message('SOLO 27.9 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2385,7 +2385,7 @@ function refreshValidation(){
  $('trackLegend').textContent=Object.keys(STATUS).filter(k=>counts[k]).map(k=>STATUS[k].label+' '+Math.round(100*counts[k]/total)+'%').join(' · ')
  $('showRaw').disabled=!rawTrack
  $('showRaw').parentElement.title=rawTrack?'First-pass candidates before fusion':'Raw candidates exist only right after Reanalyse'
- $('markCount').textContent=annotations.length?annotations.length+' marked':''
+ $('markCount').textContent=annotations.length?annotations.length+' marked'+(markState?' · '+markState:''):''
  for(const id of ['prevMark','nextMark','mvPrevMark','mvNextMark'])$(id).disabled=!annotations.length
 }
 strip.onclick=e=>{
@@ -2425,6 +2425,7 @@ function storeMark(update){
  frameTrack.annotations=annotations
  refreshValidation();dirty=true;mv.version++
  syncMarkFields(v.currentTime,true)
+ persistMarks()
 }
 function setMarking(on){
  marking=on;pendingMark=[]
@@ -2496,6 +2497,55 @@ $('handFret').onchange=()=>{
 }
 $('hiddenGuitar').onclick=()=>storeMark(m=>{m.visible=false})
 $('clearMark').onclick=()=>{pendingMark=[];storeMark(m=>{m.visible=true;m.wires=[];delete m.hand})}
+// Write marks into the saved copy of this study as they change, without
+// saving anything else. A study that was never saved keeps them in memory.
+let markState='',markTimer=null
+function persistMarks(delay=1200){
+ clearTimeout(markTimer)
+ markState='saving…';refreshValidation()
+ markTimer=setTimeout(async()=>{
+  markTimer=null
+  const key=studyKey,marks=JSON.parse(JSON.stringify(annotations))
+  try{
+   const saved=key&&await get('studies',key)
+   if(!saved?.frameTrack){markState='Save study to keep marks';return}
+   saved.frameTrack.annotations=marks
+   await transaction(['studies'],true,s=>s('studies').put(saved,key))
+   markState='saved'
+  }catch{markState='not saved · use Save study'}
+  finally{refreshValidation()}
+ },delay)
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&markTimer)persistMarks(0)})
+// Bring marks back from an Export check file. Marks already on a frame win.
+$('importMarks').onchange=guard(async e=>{
+ const file=e.target.files[0];e.target.value=''
+ if(!file||!frameTrack)return
+ const report=JSON.parse(await file.text())
+ if(!Array.isArray(report?.annotations))throw Error('No marks in this file.')
+ if(Number.isFinite(report.video?.duration)&&Math.abs(report.video.duration-v.duration)>1)
+  throw Error('These marks are from a different video ('+(report.video.name||'unknown')+').')
+ const taken=new Set(annotations.map(a=>frameIndex(frameTrack.times,a.t+1e-6)))
+ const point=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)
+ let added=0,skipped=0
+ for(const a of report.annotations){
+  if(!Number.isFinite(a?.t))continue
+  const i=frameIndex(frameTrack.times,a.t+1e-6)
+  if(taken.has(i)){skipped++;continue}
+  const mark={t:frameTrack.times[i],visible:a.visible!==false,wires:[]}
+  if(mark.visible){
+   mark.wires=(a.wires||[]).filter(w=>Number.isFinite(w?.fret)&&point(w.a)&&point(w.b)).slice(0,2).map(w=>({fret:w.fret,a:w.a,b:w.b}))
+   if(Number.isFinite(a.hand))mark.hand=a.hand
+   if(!mark.wires.length&&mark.hand==null)continue
+  }
+  annotations.push(mark);taken.add(i);added++
+ }
+ annotations.sort((a,b)=>a.t-b.t)
+ frameTrack.annotations=annotations
+ refreshValidation();syncMarkFields(v.currentTime,true);dirty=true;mv.version++
+ persistMarks(0)
+ message('Imported '+added+(added===1?' mark':' marks')+(skipped?' · '+skipped+' already marked':''))
+})
 $('exportCheck').onclick=()=>{
  if(!frameTrack)return
  const report={app:'SOLO',analysis:trackingVersion,video:{name:studyTitle||blob?.name||'Video',duration:v.duration,frameTimes:!frameTrack.estimated},
