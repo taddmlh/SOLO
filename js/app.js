@@ -2061,7 +2061,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='28.1'
+const currentModel='28.2'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2093,8 +2093,10 @@ function syncStudy(){
  $('revert').disabled=!baseline
 }
 const db=new Promise((yes,no)=>{
- const r=indexedDB.open('solo-private-v1',1)
- r.onupgradeneeded=()=>{for(let k of ['studies','index','pack'])r.result.createObjectStore(k)}
+ // Version 2 adds a small store for marks, so saving a mark never
+ // rewrites the study record that holds the video file.
+ const r=indexedDB.open('solo-private-v1',2)
+ r.onupgradeneeded=()=>{for(let k of ['studies','index','pack','marks'])if(!r.result.objectStoreNames.contains(k))r.result.createObjectStore(k)}
  r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)
 })
 async function transaction(stores,write,work){
@@ -2133,7 +2135,7 @@ async function saveStudy(copy=false,automatic=false){
  const key=copy?crypto.randomUUID():studyKey
  const meta={name,key,frameCount:frameTrack?.rows.length||0,updated:Date.now(),fresh:freshStudy,version:modelVersion,trackingVersion,tracking:true,hasMap}
  const state={...meta,rendered:{events,curve,bends,slides,vib,vibratos},file:demo?new File([blob],name+'.mp4',{type:blob.type}):blob,frameTrack,position:v.currentTime,pins,shapes:$('shapes').checked,data,harmony,views,pattern,fixes,tune:analysisOffset*100,dir:trackDirection,band:$('band').selectedIndex,cut:$('cut').value,audioMode,stem:isolated,region,a:A,b:B,baseline}
- await transaction(['studies','index'],true,s=>{s('studies').put(state,key);s('index').put(meta,key)})
+ await transaction(['studies','index','marks'],true,s=>{s('studies').put(state,key);s('index').put(meta,key);s('marks').put(JSON.parse(JSON.stringify(frameTrack?.annotations||[])),key)})
  navigator.storage?.persist?.().catch(()=>{})
  trackingControls()
  // The write has committed. A list refresh failure must not roll it back.
@@ -2153,6 +2155,9 @@ async function listStudies(){
    if(busy||separating)return
    const state=await get('studies',item.key);if(!state)return
    state.name=item.name
+   // Marks saved since the study itself was saved live in their own store.
+   const marks=await get('marks',item.key).catch(()=>null)
+   if(Array.isArray(marks)&&state.frameTrack)state.frameTrack.annotations=marks
    await load(state.file,false,false,state)
    baseline=state.baseline;$('revert').disabled=!baseline
    message('');$('library').click()
@@ -2160,6 +2165,7 @@ async function listStudies(){
   del.onclick=guard(async()=>{
    if(!confirm('Remove the saved copy of '+item.name+' from this device?'))return
    await transaction(['index','studies'],true,s=>{s('index').delete(item.key);s('studies').delete(item.key)})
+   await transaction(['marks'],true,s=>s('marks').delete(item.key)).catch(()=>{})
    await listStudies()
   })
   const rename=document.createElement('button')
@@ -2323,7 +2329,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='28.1')return message('SOLO 28.1 is current.')
+ if(live.version==='28.2')return message('SOLO 28.2 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2509,10 +2515,12 @@ function persistMarks(delay=1200){
   markTimer=null
   const key=studyKey,marks=JSON.parse(JSON.stringify(annotations))
   try{
-   const saved=key&&await get('studies',key)
-   if(!saved?.frameTrack){markState='Save study to keep marks';return}
-   saved.frameTrack.annotations=marks
-   await transaction(['studies'],true,s=>s('studies').put(saved,key))
+   // Only the small index entry is read and only the marks are written.
+   // Rewriting the study record would also rewrite the video file it holds,
+   // which on iPad can stop the playing video from showing new frames.
+   const saved=key&&await get('index',key)
+   if(!saved){markState='Save study to keep marks';return}
+   await transaction(['marks'],true,s=>s('marks').put(marks,key))
    markState='saved'
   }catch{markState='not saved · use Save study'}
   finally{refreshValidation()}
