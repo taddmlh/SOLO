@@ -11,7 +11,7 @@ import {chords} from './chords.js'
 import {STATUS,HAND,frameStatus,handStatus,nextWeak,wireSegment,segmentError,summary} from './validate.js'
 
 const $=id=>document.getElementById(id),v=$('v'),board=$('board'),wave=$('wave'),ctx=board.getContext('2d'),w=wave.getContext('2d'),strings=[64,59,55,50,45,40],names='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' '),name=m=>names[m%12]+(Math.floor(m/12)-1),clamp=(x,l,h)=>Math.max(l,Math.min(h,x)),time=t=>Math.floor(Math.round(t*100)/6000)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0')
-let frameTrack=null,rawTrack=null,annotations=[],marking=false,pendingMark=[]
+let frameTrack=null,rawTrack=null,annotations=[],marking=false,pendingMark=[],markOpen=false
 let data=[],events=[],history=[],A=null,B=null,editing=false,busy=false,demo=true,url,idx=-1,dirty=true
 let concertMovie,embedded,pcm
 function spectrum(s,k){
@@ -1308,7 +1308,7 @@ async function load(file,re=false,prime=true,saved=null){
  }}
  finally{if(generation===token){v.onseeked=null;busy=false;dirty=true;$('file').disabled=false;$('run').disabled=$('second').disabled=$('reset').disabled=false}}
 }
-const overlay=$('overlay'),oc=overlay.getContext('2d')
+const overlay=$('overlay');let oc=overlay.getContext('2d')
 // Keep a paused frame and its map together during asynchronous seeks.
 // WebKit can leave the previous video surface painted after currentTime changes.
 const still=$('pausedFrame'),stillPen=still.getContext('2d')
@@ -1423,6 +1423,10 @@ function drawOverlay(t){
  oc.clearRect(0,0,600,450)
  if(!($('showmap').checked||marking)||v.seeking||settling||v.readyState<2)return
  if(v.paused&&!frameMatches(t)){$('mapNote').hidden=false;$('mapNote').textContent='Waiting for matching frame';return}
+ paintOverlay(t)
+}
+// Draws into oc in 600 x 450 analysis units. The mark view reuses it.
+function paintOverlay(t){
  if($('showmap').checked)drawMap(t)
  // Raw candidates and marks sit on top of the fused result.
  if($('showRaw').checked)drawRaw(t)
@@ -1884,7 +1888,7 @@ let lastRange='',lastBend=0,lastTech=null;function tick(){
   quick.setAttribute('aria-valuetext',time(t)+' of '+time(d))
  }
  if(!busy){if(views.length&&document.activeElement!==$('shots')&&$('shots').selectedIndex!==shotAt[Math.floor(t/.03)])$('shots').selectedIndex=shotAt[Math.floor(t/.03)]??views.length-1;$('refTime').textContent=stamp(t);let i=events.findIndex(e=>e.end>t);let amt=amount(t);let tech=motion(t,events[i])||vib[Math.floor(t/.03)];let range=data[Math.floor(t/.03+1e-7)]?.slice(4,6).join('-')+'|'+Math.floor(t/.03)+'|'+visualIndex(t);if(range!==lastRange||i!==idx||dirty||amt!==lastBend||tech!==lastTech||tech?.active){lastRange=range;lastTech=tech;idx=i;dirty=false;lastBend=amt;draw(events[i],events.slice(i+1).find(x=>x.m),amt,t);reference(events[i],t)}
- drawOverlay(t);drawStrip(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
+ drawOverlay(t);drawStrip(t);if(markOpen)renderMarkView(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
  w.clearRect(0,0,1600,86);if(A!=null){w.fillStyle='#554733';w.fillRect(A/d*1600,0,((B??d)-A)/d*1600,86)}
  for(let i=0;i<400;i++){let h=Math.min(80,Math.sqrt(data[Math.floor(i*data.length/400)]?.[1]||0)*2);w.fillStyle=i/400<t?'#8df6ce':'#596371';w.fillRect(i*4,43-h/2,3,h)}
  w.fillStyle='#ffbf77';for(let [l,r] of bends)w.fillRect(l/d*1600,81,Math.max(4,(r-l)/d*1600),5)
@@ -2055,7 +2059,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.4'
+const currentModel='27.5'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2317,7 +2321,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.4')return message('SOLO 27.4 is current.')
+ if(live.version==='27.5')return message('SOLO 27.5 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2404,7 +2408,7 @@ function storeMark(update){
  if(!mark.visible){mark.wires=[];delete mark.hand}
  if(mark.visible&&!mark.wires.length&&!Number.isFinite(mark.hand))annotations.splice(annotations.indexOf(mark),1)
  frameTrack.annotations=annotations
- refreshValidation();dirty=true
+ refreshValidation();dirty=true;mv.version++
 }
 function setMarking(on){
  marking=on;pendingMark=[]
@@ -2419,7 +2423,12 @@ overlay.onclick=e=>{
  if(!marking||!frameTrack)return
  if(!v.paused)return v.pause()
  const r=overlay.getBoundingClientRect()
- pendingMark.push([+((e.clientX-r.left)/r.width*600).toFixed(1),+((e.clientY-r.top)/r.height*450).toFixed(1)])
+ addMarkPoint((e.clientX-r.left)/r.width*600,(e.clientY-r.top)/r.height*450)
+}
+// Two points trace one wire: the first wire uses the Wire A number,
+// the second Wire B. A frame keeps at most two wires.
+function addMarkPoint(x,y){
+ pendingMark.push([+x.toFixed(1),+y.toFixed(1)])
  if(pendingMark.length===2){
   const existing=markAt(v.currentTime)?.wires||[]
   const fret=Number(existing.length?$('fretB').value:$('fretA').value)
@@ -2453,7 +2462,7 @@ function drawMarks(t){
   oc.fillStyle='#000c';oc.fillRect(x-9,y-17,18,12);oc.fillStyle='#fff';oc.fillText(w.fret,x,y-8)
  }
  oc.fillStyle='#ffffff'
- for(const p of marking?pendingMark:[]){oc.beginPath();oc.arc(p[0],p[1],3,0,Math.PI*2);oc.fill()}
+ for(const p of marking?pendingMark:[]){oc.beginPath();oc.arc(p[0],p[1],3/markScale,0,Math.PI*2);oc.fill()}
  if(mark&&!mark.visible){oc.fillStyle='#000a';oc.fillRect(8,420,140,20);oc.fillStyle='#fff';oc.textAlign='left';oc.fillText('Marked: guitar hidden',14,434)}
  oc.restore()
 }
@@ -2475,6 +2484,174 @@ function markExplanation(t){
  if(marking&&mark.wires.length===1)parts.push('Optional: trace fret '+$('fretB').value)
  return parts.join(' · ')
 }
+// ---- Large mark view: the paused frame at full video resolution with zoom and pan ----
+const markView=$('markView'),markCanvas=$('markCanvas'),mvPen=markCanvas.getContext('2d')
+const mv={z:1,cx:300,cy:225,pointers:new Map(),gesture:null,drag:null,version:0,key:''}
+let markScale=1
+function mvGeometry(){
+ const cw=markCanvas.clientWidth,ch=markCanvas.clientHeight
+ const aspect=v.videoWidth&&v.videoHeight?v.videoWidth/v.videoHeight:4/3
+ const fitW=Math.min(cw,ch*aspect),fitH=fitW/aspect
+ const sx=fitW*mv.z/600,sy=fitH*mv.z/450
+ return {cw,ch,sx,sy,
+  screen:(x,y)=>[cw/2+(x-mv.cx)*sx,ch/2+(y-mv.cy)*sy],
+  analysis:(X,Y)=>[mv.cx+(X-cw/2)/sx,mv.cy+(Y-ch/2)/sy]}
+}
+function mvClamp(){
+ mv.z=Math.max(1,Math.min(8,mv.z))
+ const hx=300/mv.z,hy=225/mv.z
+ mv.cx=Math.max(hx,Math.min(600-hx,mv.cx));mv.cy=Math.max(hy,Math.min(450-hy,mv.cy))
+ mv.version++
+}
+// Zoom by a factor while keeping the analysis point under (X, Y) fixed.
+function mvZoom(factor,X,Y){
+ const g=mvGeometry(),[ax,ay]=g.analysis(X,Y)
+ mv.z*=factor
+ const h=mvGeometry()
+ mv.cx=ax-(X-h.cw/2)/h.sx;mv.cy=ay-(Y-h.ch/2)/h.sy
+ mvClamp()
+}
+// Lines keep their on-screen thickness at any zoom.
+function thinPen(ctx,k){
+ return new Proxy(ctx,{
+  get(t,p){
+   if(p==='setLineDash')return a=>t.setLineDash(a.map(x=>x/k))
+   // Fret labels and their backing boxes stay label sized.
+   if(p==='fillRect')return (x,y,w,h)=>w<=20&&h<=20?t.fillRect(x+w*(1-1/k)/2,y+h*(1-1/k)/2,w/k,h/k):t.fillRect(x,y,w,h)
+   const value=t[p];return typeof value==='function'?value.bind(t):value
+  },
+  set(t,p,value){
+   if(p==='lineWidth')value/=k
+   if(p==='font')value=value.replace(/([\d.]+)px/,(_,n)=>n/k+'px')
+   t[p]=value;return true
+  }
+ })
+}
+function renderMarkView(t){
+ if(!markOpen)return
+ const ratio=devicePixelRatio||1,cw=markCanvas.clientWidth,ch=markCanvas.clientHeight
+ const W=Math.round(cw*ratio),H=Math.round(ch*ratio)
+ if(v.seeking||v.readyState<2||(v.paused&&!frameMatches(t)))return
+ const key=[W,H,v.paused?t:Math.random(),mv.version,annotations.length,pendingMark.length,$('showmap').checked,$('showRaw').checked].join('/')
+ if(key===mv.key)return
+ mv.key=key
+ if(markCanvas.width!==W||markCanvas.height!==H){markCanvas.width=W;markCanvas.height=H}
+ const g=mvGeometry(),[x0,y0]=g.screen(0,0)
+ mvPen.setTransform(ratio,0,0,ratio,0,0)
+ mvPen.fillStyle='#07080a';mvPen.fillRect(0,0,cw,ch)
+ mvPen.imageSmoothingQuality='high'
+ mvPen.drawImage(v,x0,y0,600*g.sx,450*g.sy)
+ mvPen.save()
+ mvPen.setTransform(ratio*g.sx,0,0,ratio*g.sy,ratio*x0,ratio*y0)
+ const page=oc
+ oc=thinPen(mvPen,mv.z);markScale=mv.z
+ try{paintOverlay(t)}finally{oc=page;markScale=1}
+ mvPen.restore()
+ // Handles on the ends of marked wires can be dragged to refine them.
+ mvPen.setTransform(ratio,0,0,ratio,0,0)
+ for(const w of markAt(t)?.wires||[])for(const p of [w.a,w.b]){
+  const [X,Y]=g.screen(...p)
+  mvPen.beginPath();mvPen.arc(X,Y,9,0,Math.PI*2)
+  mvPen.lineWidth=2;mvPen.strokeStyle='#ffffff';mvPen.stroke()
+  mvPen.fillStyle='#ffffff40';mvPen.fill()
+ }
+ const row=visualRow(t),i=visualIndex(t)
+ $('mvTime').textContent='Frame '+(i+1)+(frameTrack?' / '+frameTrack.rows.length:'')+' · '+time(t)+' · '+(mv.z>1.01?mv.z.toFixed(1)+'×':'Fit')
+ $('mvNote').textContent=STATUS[frameStatus(row)].label+(markExplanation(t)?' · '+markExplanation(t):'')
+}
+function openMarkView(){
+ if(!frameTrack)return
+ v.pause()
+ if(!marking)setMarking(true)
+ markOpen=true;markView.hidden=false
+ $('mvTools').append($('annotator'))
+ document.body.style.overflow='hidden'
+ mv.z=1;mv.cx=300;mv.cy=225;mvClamp()
+}
+function closeMarkView(){
+ markOpen=false;markView.hidden=true
+ $('validation').append($('annotator'))
+ document.body.style.overflow=''
+ mv.pointers.clear();mv.gesture=mv.drag=null;dirty=true
+}
+$('openMarkView').onclick=openMarkView
+$('mvClose').onclick=closeMarkView
+$('mvFit').onclick=()=>{mv.z=1;mvClamp()}
+$('mvIn').onclick=()=>mvZoom(1.5,markCanvas.clientWidth/2,markCanvas.clientHeight/2)
+$('mvOut').onclick=()=>mvZoom(1/1.5,markCanvas.clientWidth/2,markCanvas.clientHeight/2)
+$('mvPrev').onclick=()=>{if(frameTrack)goToFrame(Math.max(0,visualIndex(v.currentTime)-1))}
+$('mvNext').onclick=()=>{if(frameTrack)goToFrame(Math.min(frameTrack.rows.length-1,visualIndex(v.currentTime)+1))}
+$('mvPrevWeak').onclick=()=>$('prevWeak').click()
+$('mvNextWeak').onclick=()=>$('nextWeak').click()
+markCanvas.addEventListener('wheel',e=>{
+ e.preventDefault()
+ const r=markCanvas.getBoundingClientRect()
+ mvZoom(Math.exp(-e.deltaY*.0015),e.clientX-r.left,e.clientY-r.top)
+},{passive:false})
+function mvPoint(e){const r=markCanvas.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
+markCanvas.onpointerdown=e=>{
+ markCanvas.setPointerCapture(e.pointerId)
+ const p=mvPoint(e)
+ mv.pointers.set(e.pointerId,p)
+ if(mv.pointers.size===2){
+  // A second finger turns any tap or drag into a pinch.
+  const [a,b]=[...mv.pointers.values()]
+  mv.gesture={pinch:true,distance:Math.hypot(a[0]-b[0],a[1]-b[1]),mid:[(a[0]+b[0])/2,(a[1]+b[1])/2]}
+  mv.drag=null;return
+ }
+ if(mv.pointers.size>2)return
+ const g=mvGeometry(),mark=markAt(v.currentTime)
+ for(const w of mark?.wires||[])for(const end of ['a','b']){
+  const [X,Y]=g.screen(...w[end])
+  if(Math.hypot(X-p[0],Y-p[1])<18){mv.drag={w,end};mv.gesture=null;return}
+ }
+ mv.gesture={start:p,last:p,moved:false}
+}
+markCanvas.onpointermove=e=>{
+ if(!mv.pointers.has(e.pointerId))return
+ const p=mvPoint(e)
+ mv.pointers.set(e.pointerId,p)
+ const g=mvGeometry()
+ if(mv.drag){
+  const [x,y]=g.analysis(...p)
+  mv.drag.w[mv.drag.end]=[+x.toFixed(1),+y.toFixed(1)];mv.version++;return
+ }
+ if(mv.gesture?.pinch&&mv.pointers.size===2){
+  const [a,b]=[...mv.pointers.values()]
+  const distance=Math.hypot(a[0]-b[0],a[1]-b[1]),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2]
+  mvZoom(distance/Math.max(1,mv.gesture.distance),mid[0],mid[1])
+  const h=mvGeometry()
+  mv.cx-=(mid[0]-mv.gesture.mid[0])/h.sx;mv.cy-=(mid[1]-mv.gesture.mid[1])/h.sy;mvClamp()
+  mv.gesture.distance=distance;mv.gesture.mid=mid;return
+ }
+ const gesture=mv.gesture
+ if(!gesture||gesture.pinch)return
+ if(Math.hypot(p[0]-gesture.start[0],p[1]-gesture.start[1])>7)gesture.moved=true
+ if(gesture.moved){
+  mv.cx-=(p[0]-gesture.last[0])/g.sx;mv.cy-=(p[1]-gesture.last[1])/g.sy;mvClamp()
+ }
+ gesture.last=p
+}
+markCanvas.onpointerup=markCanvas.onpointercancel=e=>{
+ if(!mv.pointers.has(e.pointerId))return
+ mv.pointers.delete(e.pointerId)
+ if(mv.drag){if(e.type==='pointerup')storeMark(()=>{});mv.drag=null;mv.version++;return}
+ const gesture=mv.gesture
+ if(gesture?.pinch){if(!mv.pointers.size)mv.gesture=null;return}
+ mv.gesture=null
+ if(e.type!=='pointerup'||!gesture||gesture.moved||!frameTrack)return
+ if(!v.paused)return v.pause()
+ const [x,y]=mvGeometry().analysis(...mvPoint(e))
+ if(x<0||x>600||y<0||y>450)return
+ addMarkPoint(x,y);mv.version++
+}
+document.addEventListener('keydown',e=>{
+ if(!markOpen||/INPUT|SELECT/.test(e.target.tagName))return
+ if(e.key==='Escape'){closeMarkView();e.stopImmediatePropagation()}
+ else if(e.key==='+'||e.key==='='){$('mvIn').click()}
+ else if(e.key==='-'){$('mvOut').click()}
+ else if(e.key==='0'){$('mvFit').click()}
+},true)
 $('boot').hidden=true
 $('status').textContent='Open a video or import studies';$('run').disabled=true
 get('pack','studies').then(restorePack).catch(e=>message(e.message))
