@@ -20,3 +20,13 @@ The worker runs a staged HTDemucs 6-source graph on stereo 44.1 kHz windows of 3
 The vendor folder includes ONNX Runtime Web 1.23.2 and adapted demucs-web 1.0.2 processing code with accompanying licenses and notices. Review model terms before redistribution. No model weights are bundled.
 
 Chromium CPU tests covered import, offline restoration and a Study 2 phrase. For the numerical check, browser output samples from the first window correlated above 0.99999 with the same full model in Python. This checks inference parity only. Separation can leak keyboards or miss guitar. Fret positions, bends and tab remain estimates. Physical iPad testing is pending.
+
+## Checking tracking
+
+After an analysis, the strip under the seek bar shows every video frame. The top band is the fretboard source (green direct, blue tracked from a reference frame, amber inferred, yellow wires without fret numbers, purple neck only, grey transition, dark no lock). The bottom band shows whether the hand position was seen, inferred or left to audio. Tap the strip to jump, or use **◀ Weak / Weak ▶** to step through stretches of weak tracking. **Raw detectors** draws every first-pass candidate before fusion, in its own colour. It is only available straight after Reanalyse because raw candidates are not saved.
+
+**Mark frames** records ground truth. Pause on a frame, set the wire numbers, then click both ends of fret wire A across the neck and, optionally, wire B. Enter the fret under the index finger, or choose **Guitar not visible**. The note above the video compares each mark with the analysis. Marks are saved with the study and survive Reanalyse. **Export check** downloads the analysis and marks as JSON.
+
+Score an export with `node tools/score.mjs SOLO-check-clip.json`. To score a new analysis against older marks, pass both files: `node tools/score.mjs marks.json new.json`. The report gives grid coverage on visible frames, false locks on hidden frames, wire error in pixels and in frets, and hand error in frets.
+
+`node tools/scan.mjs clip.mp4 --fps 10 --sheet sheet.jpg --out scan.json` runs the first-pass board tracker without a browser (needs ffmpeg) and writes a contact sheet of overlays. Add `--marks SOLO-check-clip.json` to score it. Hand tracking and audio stay in the app, so this measures board geometry only. Keep test clips out of the repository.
