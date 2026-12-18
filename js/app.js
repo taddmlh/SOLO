@@ -603,7 +603,7 @@ async function analyse(blob,calibrate=false,stem=null){
  g.drawImage(v,0,0,600,450)
  return g.getImageData(0,0,600,450).data
  }
- const {samples,shots,mixed,classic,other,grids,maps,track:trackBoard}=await scanVideo(v.duration,dir,sample,
+ const {samples,shots,mixed,classic,other,grids,maps,track:trackBoard,finish:finishBoards}=await scanVideo(v.duration,dir,sample,
   (label,n)=>$('status').textContent=label+' · '+Math.round(n*100)+'%',timeline)
  // Raw detector output for validation. Kept in memory only, never saved.
  rawTrack=samples.map((_,i)=>({classic:classic[i],grid:grids[i],glints:other[i].glints,short:other[i].short,inlays:other[i].inlays,angle:other[i].angle,nut:other[i].nut,outline:other[i].outline}))
@@ -642,6 +642,7 @@ async function analyse(blob,calibrate=false,stem=null){
  $('status').textContent='Tracking boards and hands '+Math.round((i+1)/samples.length*100)+'%'
  }
  v.onseeked=null
+ finishBoards()
  // Smooth visual observations independently of pitch. Only bridge short gaps.
  // Reject a temporary pickup lock when wire spacing collapses then recovers.
  for(let i=1;i<hands.length;i++){
@@ -2059,7 +2060,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.9'
+const currentModel='28.0'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2321,7 +2322,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.9')return message('SOLO 27.9 is current.')
+ if(live.version==='28.0')return message('SOLO 28.0 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
