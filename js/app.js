@@ -616,7 +616,8 @@ async function analyse(blob,calibrate=false,stem=null){
   }
   const pixels=await sample(samples[i])
   trackBoard(i,pixels)
-  const grid=maps[i]?.motion?null:grids[i]
+  // A grid rejected by the wire check must not place the hand either.
+  const grid=maps[i]?.motion||!maps[i]?null:grids[i]
   const contact=edgeContact(maps[i],pixels,dir)
   if(contact!=null)maps[i]={...maps[i],contact}
   const continuous=i>0&&shots[i]===shots[i-1]&&!mixed.has(i-1)
@@ -1415,7 +1416,7 @@ function drawRaw(t){
 function drawOverlay(t){
  const hint=$('mapNote'),row=visualRow(t)
  const explanation=!data.length?'':!hasMap?(trackDirection===2?'Choose a nut direction and Reanalyse for video tracking.':dataWasConcert?'Reviewed frets '+row?.[4]+'–'+row?.[5]+' · No camera overlay':'No video lock in this analysis.') :
-  row?.[17]?.shadow!=null?'Inlays · Hand shadow':row?.[17]?.blend?'Visible inlays · Transition':row?.[17]?.motion?'Tracked · '+row[17].motion.count+' landmarks':row?.[17]?.heldGrid?'Inferred grid':row?.[17]?.glints?(row[17].heldGrid?'Held grid':row[17].anchor!=null?'12th fret · Inlays':row[17].edge?'Visible wires · Perspective':'Visible wires · Partial neck'):row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':row?.[7]?'Close-up grid · Hand seen':!row?.[15]?'No visual lock in this frame':''
+  row?.[17]?.numberedBy?.inlays?'Wires · Numbers from inlay dots':row?.[17]?.numberedFrom&&!row[17].motion?'Wires · Numbers from nearby frames':row?.[17]?.shadow!=null?'Inlays · Hand shadow':row?.[17]?.blend?'Visible inlays · Transition':row?.[17]?.motion?'Tracked · '+row[17].motion.count+' landmarks':row?.[17]?.heldGrid?'Inferred grid':row?.[17]?.glints?(row[17].heldGrid?'Held grid':row[17].anchor!=null?'12th fret · Inlays':row[17].edge?'Visible wires · Perspective':'Visible wires · Partial neck'):row?.[17]?.profileFit?'Guitar match · Fret grid':row?.[17]?.fromHeel?(row[11]==='review'?'Neck joint · Reviewed range':'Neck joint · Fret grid'):row?.[17]?.hand!=null?'Inlays · Hand estimate':row?.[17]?.inlays?(row[11]==='review'?'Inlays · Reviewed hand range':'Inlays · Hand unclear'):row?.[17]?'Neck mapped · Hand unclear':row?.[7]?'Close-up grid · Hand seen':!row?.[15]?'No visual lock in this frame':''
  const check=markExplanation(t)
  const text=check?(explanation?explanation+' · ':'')+check:explanation
  hint.hidden=!($('showmap').checked||marking)||!text
@@ -2060,7 +2061,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='28.0'
+const currentModel='28.1'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2086,7 +2087,7 @@ function syncStudy(){
  const counts={}
  const collection=frameTrack?.rows??data
  for(const r of collection){const k=gridSource(r);counts[k]=(counts[k]||0)+1}
- $('refCoverage').textContent=['Direct','Tracked','Inferred','Unmapped'].map(k=>k[0]+' '+Math.round(100*(counts[k]||0)/Math.max(1,collection.length))+'%').join(' · ')
+ $('refCoverage').textContent=['Direct','Numbers inferred','Tracked','Inferred','Unmapped'].map(k=>(k==='Numbers inferred'?'N':k[0])+' '+Math.round(100*(counts[k]||0)/Math.max(1,collection.length))+'%').join(' · ')
  trackingControls()
  $('analysisLabel').textContent=modelVersion==='legacy'?'Legacy analysis':'Analysis v'+modelVersion
  $('revert').disabled=!baseline
@@ -2322,7 +2323,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='28.0')return message('SOLO 28.0 is current.')
+ if(live.version==='28.1')return message('SOLO 28.1 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

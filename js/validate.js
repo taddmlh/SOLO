@@ -8,6 +8,7 @@ import {wire} from './vision.js'
 export const STATUS={
  direct:{label:'Direct grid',colour:'#66f2c3',weak:false},
  tracked:{label:'Tracked from reference',colour:'#58bfff',weak:false},
+ inferred:{label:'Fret numbers inferred',colour:'#b9e66b',weak:true},
  held:{label:'Inferred grid',colour:'#ffbe56',weak:true},
  partial:{label:'Wires without fret numbers',colour:'#d9d36a',weak:true},
  neck:{label:'Neck only',colour:'#c58cff',weak:true},
@@ -39,7 +40,10 @@ export function frameStatus(row){
   if(b.blend)return 'fade'
   if(b.motion)return 'tracked'
   if(b.heldGrid)return 'held'
-  return numbered(b)?'direct':'partial'
+  if(!numbered(b))return 'partial'
+  // Numbers carried from nearby frames or read from inlay dots are less
+  // certain than a grid that measured them directly.
+  return b.numberedBy||b.numberedFrom?'inferred':'direct'
  }
  if(b||row[15])return 'neck'
  return 'none'
@@ -127,7 +131,7 @@ export function score(track,annotations,frameIndex){
   const i=frameIndex(track.times,note.t+1e-6),row=track.rows[i]
   if(!row)continue
   out.frames++
-  const status=frameStatus(row),grid=status==='direct'||status==='tracked'||status==='held'||status==='partial'
+  const status=frameStatus(row),grid=status==='direct'||status==='tracked'||status==='held'||status==='inferred'||status==='partial'
   const record={t:note.t,frame:i+1,status}
   if(!note.visible){
    out.hidden++

@@ -4,6 +4,7 @@ import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,
 import {outlineBoard,angledBoard,nutBoard,mapleBoard} from './angled.js'
 import {videoTimeline} from './frames.js'
 import {wideBoards} from './wide.js'
+import {supported} from './plausible.js'
 import {propagateNumbers,numberFromInlays,withNumbers,extendRun,labelRun} from './numbering.js'
 const clamp=(x,l,h)=>Math.max(l,Math.min(h,x))
 export function wire(F,D,nut,k){
@@ -208,8 +209,9 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   if(index!=null)refs.push({index,rank,shot:shots[index]})
  }
  for(const [k,ref] of refs.entries()){
-  const b=maps[ref.index]
-  ref.points=landmarks(b,await sample(samples[ref.index]),dir)
+  const b=maps[ref.index],pixels=await sample(samples[ref.index])
+  // A grid that does not sit on real wires must never be copied.
+  ref.points=supported(b,pixels,dir)?landmarks(b,pixels,dir):[]
   progress('Calibrating necks',(k+1)/refs.length)
  }
  const valid=refs.filter(r=>r.points.length>=6)
@@ -244,7 +246,9 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
  const sources=maps.slice()
  function track(i,pixels){
   let light=null
-  if(candidates[i].length)light=grey(pixels,dir),follow(i,light)
+  // Drop a grid of this frame that does not sit on real wires.
+  if(maps[i]?.wires?.length&&!maps[i].motion&&!supported(maps[i],pixels,dir))maps[i]=null
+  if(candidates[i].length)light=grey(pixels,dir),follow(i,light,pixels)
   // Still without fret numbers: read them from the inlay dots.
   const run=maps[i]
   if(run?.wires?.length>=6&&!run.heldGrid&&!run.blend&&!run.motion&&!numberedBoard(run)){
@@ -254,7 +258,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   const grown=maps[i]
   if(grown?.anchor!=null&&!grown.motion&&!grown.heldGrid&&!grown.blend)maps[i]=extendRun(grown,light||grey(pixels,dir),0)
  }
- function follow(i,light){
+ function follow(i,light,pixels){
   let best=null
   for(const ref of candidates[i]){
    const motion=register(ref.points,light,ref.shot!==shots[i])
@@ -263,12 +267,13 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
    best={...shape,motion,reference:samples[ref.index],recurring:ref.shot!==shots[i]}
   }
   if(!best)return
-  const own=sources[i]
+  const own=maps[i]
   if(own?.wires?.length&&!own.heldGrid){
    const agree=labelRun(own,best)
    if(!agree)return
    best.confirmed=agree.numberedFrom
   }
+  if(!supported(best,pixels,dir))return
   maps[i]=best
  }
  // After every frame was read: keep the dot polarity most frames agree
@@ -368,7 +373,7 @@ export function gridSource(row){
  if(row?.[7])return 'Direct'
  const g=row?.[15]?.maple?row[15]:row?.[17]??row?.[15]
  if(!g?.wires?.length)return 'Unmapped'
- return g.motion?'Tracked':g.heldGrid?'Inferred':'Direct'
+ return g.motion?'Tracked':g.heldGrid?'Inferred':g.numberedBy||g.numberedFrom?'Numbers inferred':'Direct'
 }
 
 // On a cropped board with a verified octave, look for skin continuing
