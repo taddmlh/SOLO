@@ -40,3 +40,14 @@ Several detectors find a regular run of fret wires without knowing which frets t
 3. **Toward the nut.** A numbered run then grows one fret at a time while the next wire is really visible where the spacing predicts it. Unseen wires are never added.
 
 The code is in `js/numbering.js`, with tests in `tests/numbering.mjs`.
+
+Frames whose numbers were carried from nearby frames or read from dots show in their own light-green colour in the strip (**Fret numbers inferred**), not as Direct grid.
+
+### Grid checks
+
+Since 28.1 every grid must pass the same checks before it is shown, used to place the hand, or used as a tracking reference, whichever detector or tracker produced it:
+
+- **It sits on real fret wires.** The cross-neck ridge on each drawn wire is compared with the ridge half way between wires. Hands and glare hide some wires, so it passes if most wires are seen or wires are clearly stronger than the gaps. A grid that runs on over the body or pickups, or a tracked grid that has slid onto the headstock or a wall, shows no such difference and is dropped.
+- **Its fret numbers are possible** (none above 24).
+
+The code is in `js/plausible.js`, with tests in `tests/plausible.mjs`.
