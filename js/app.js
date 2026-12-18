@@ -1888,7 +1888,7 @@ let lastRange='',lastBend=0,lastTech=null;function tick(){
   quick.setAttribute('aria-valuetext',time(t)+' of '+time(d))
  }
  if(!busy){if(views.length&&document.activeElement!==$('shots')&&$('shots').selectedIndex!==shotAt[Math.floor(t/.03)])$('shots').selectedIndex=shotAt[Math.floor(t/.03)]??views.length-1;$('refTime').textContent=stamp(t);let i=events.findIndex(e=>e.end>t);let amt=amount(t);let tech=motion(t,events[i])||vib[Math.floor(t/.03)];let range=data[Math.floor(t/.03+1e-7)]?.slice(4,6).join('-')+'|'+Math.floor(t/.03)+'|'+visualIndex(t);if(range!==lastRange||i!==idx||dirty||amt!==lastBend||tech!==lastTech||tech?.active){lastRange=range;lastTech=tech;idx=i;dirty=false;lastBend=amt;draw(events[i],events.slice(i+1).find(x=>x.m),amt,t);reference(events[i],t)}
- drawOverlay(t);drawStrip(t);if(markOpen)renderMarkView(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
+ drawOverlay(t);drawStrip(t);syncMarkFields(t);if(markOpen)renderMarkView(t);drawTab(t,i);$('clock').textContent=time(t)+' / '+time(d)
  w.clearRect(0,0,1600,86);if(A!=null){w.fillStyle='#554733';w.fillRect(A/d*1600,0,((B??d)-A)/d*1600,86)}
  for(let i=0;i<400;i++){let h=Math.min(80,Math.sqrt(data[Math.floor(i*data.length/400)]?.[1]||0)*2);w.fillStyle=i/400<t?'#8df6ce':'#596371';w.fillRect(i*4,43-h/2,3,h)}
  w.fillStyle='#ffbf77';for(let [l,r] of bends)w.fillRect(l/d*1600,81,Math.max(4,(r-l)/d*1600),5)
@@ -2059,7 +2059,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='27.7'
+const currentModel='27.8'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2321,7 +2321,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='27.7')return message('SOLO 27.7 is current.')
+ if(live.version==='27.8')return message('SOLO 27.8 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
@@ -2419,17 +2419,19 @@ function storeMark(update){
  let mark=markAt(v.currentTime)
  if(!mark){mark={t,visible:true,wires:[]};annotations.push(mark);annotations.sort((a,b)=>a.t-b.t)}
  update(mark)
+ mark.wires=mark.wires.filter(Boolean)
  if(!mark.visible){mark.wires=[];delete mark.hand}
  if(mark.visible&&!mark.wires.length&&!Number.isFinite(mark.hand))annotations.splice(annotations.indexOf(mark),1)
  frameTrack.annotations=annotations
  refreshValidation();dirty=true;mv.version++
+ syncMarkFields(v.currentTime,true)
 }
 function setMarking(on){
  marking=on;pendingMark=[]
  $('annotate').setAttribute('aria-pressed',String(on))
  $('annotator').hidden=!on
  overlay.style.pointerEvents=on?'auto':'none';overlay.style.cursor=on?'crosshair':''
- if(on)v.pause()
+ if(on){v.pause();syncedFrame=null}
  dirty=true
 }
 $('annotate').onclick=()=>setMarking(!marking)
@@ -2441,16 +2443,53 @@ overlay.onclick=e=>{
 }
 // Two points trace one wire: the first wire uses the Wire A number,
 // the second Wire B. A frame keeps at most two wires.
+// wires[0] is wire A and wires[1] wire B. Tracing B before A fills A.
 function addMarkPoint(x,y){
  pendingMark.push([+x.toFixed(1),+y.toFixed(1)])
  if(pendingMark.length===2){
-  const existing=markAt(v.currentTime)?.wires||[]
-  const fret=Number(existing.length?$('fretB').value:$('fretA').value)
   const [a,b]=pendingMark;pendingMark=[]
-  storeMark(m=>{m.visible=true;m.wires=m.wires.filter(w=>w.fret!==fret).concat({fret,a,b}).slice(-2)})
+  storeMark(m=>{
+   m.visible=true
+   const slot=traceSlot===1&&m.wires.length?1:0
+   m.wires[slot]={fret:Number($(slot?'fretB':'fretA').value),a,b}
+  })
+  if(traceSlot===0&&(markAt(v.currentTime)?.wires.length||0)<2)setTrace(1)
  }
  dirty=true
 }
+// Which wire the next two taps trace.
+let traceSlot=0,syncedFrame=null
+function setTrace(slot){
+ traceSlot=slot;pendingMark=[]
+ $('traceA').setAttribute('aria-pressed',String(!slot));$('traceB').setAttribute('aria-pressed',String(!!slot))
+ dirty=true;mv.version++
+}
+$('traceA').onclick=()=>setTrace(0)
+$('traceB').onclick=()=>setTrace(1)
+// Show a marked frame's saved values so they can be corrected. Unmarked
+// frames keep the last wire numbers and start with no hand fret.
+function syncMarkFields(t,force=false){
+ if(!marking||!frameTrack)return
+ const i=visualIndex(t)
+ if(i===syncedFrame&&!force)return
+ syncedFrame=i
+ const mark=markAt(t),focus=document.activeElement
+ const set=(id,value)=>{if(focus!==$(id))$(id).value=value}
+ const [A,B]=mark?.wires||[]
+ if(A)set('fretA',A.fret)
+ if(B)set('fretB',B.fret)
+ set('handFret',Number.isFinite(mark?.hand)?mark.hand:'')
+ $('labelA').classList.toggle('stored',!!A);$('labelB').classList.toggle('stored',!!B)
+ $('labelHand').classList.toggle('stored',Number.isFinite(mark?.hand))
+ if(!force)setTrace(A&&!B?1:0)
+}
+function renumber(slot){
+ const value=Number($(slot?'fretB':'fretA').value),mark=markAt(v.currentTime)
+ if(!mark?.wires[slot]||!Number.isFinite(value))return
+ storeMark(m=>{m.wires[slot].fret=value})
+}
+$('fretA').onchange=()=>renumber(0)
+$('fretB').onchange=()=>renumber(1)
 $('handFret').onchange=()=>{
  const value=$('handFret').value===''?NaN:Number($('handFret').value)
  storeMark(m=>{m.visible=true;if(Number.isFinite(value))m.hand=value;else delete m.hand})
@@ -2483,7 +2522,7 @@ function drawMarks(t){
 // Compare the marked wires with the analysis at this frame.
 function markExplanation(t){
  const mark=markAt(t)
- if(marking&&!mark)return pendingMark.length?'Click the other end of the wire':'Click both ends of fret wire '+$('fretA').value+' across the neck'
+ if(marking&&!mark)return pendingMark.length?'Click the other end of the wire':'Click both ends of fret wire '+$(traceSlot?'fretB':'fretA').value+' across the neck'
  if(!mark)return ''
  const row=visualRow(t),status=frameStatus(row)
  if(!mark.visible)return STATUS[status].weak?'Marked hidden · OK':'Marked hidden · False lock'
@@ -2496,6 +2535,7 @@ function markExplanation(t){
   parts.push('Hand '+mark.hand+(Number.isFinite(m)?' vs '+(+m).toFixed(1):' vs none'))
  }
  if(marking&&mark.wires.length===1)parts.push('Optional: trace fret '+$('fretB').value)
+ if(marking&&pendingMark.length)parts.push('Click the other end')
  return parts.join(' · ')
 }
 // ---- Large mark view: the paused frame at full video resolution with zoom and pan ----
