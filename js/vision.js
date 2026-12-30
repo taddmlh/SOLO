@@ -3,6 +3,7 @@
 import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,numberedBoard} from './board.js'
 import {outlineBoard,angledBoard,nutBoard,mapleBoard} from './angled.js'
 import {videoTimeline} from './frames.js'
+import {octaveBlock,blockHand,steadyBlocks} from './block.js'
 import {wideBoards} from './wide.js'
 import {supported} from './plausible.js'
 import {propagateNumbers,numberFromInlays,withNumbers,extendRun,labelRun} from './numbering.js'
@@ -160,7 +161,7 @@ function fades(scenes,shots,times){
  return {ids,mixed}
 }
 
-export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=videoTimeline(null,duration)){
+export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=videoTimeline(null,duration),portrait=false){
  const guitar=guitarModel(),boards=[],classic=[],samples=[],other=[],scenes=[],cuts=[]
  let shot=0
  if(dir!==2)for(const t of timeline){
@@ -168,6 +169,14 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   samples.push(t)
   const cut=changedScene(scenes.at(-1),scene)
   scenes.push(scene)
+  const block=portrait&&octaveBlock(pixels,dir)
+  if(block){
+   if(cut)shot++
+   cuts.push(shot);classic.push(null);boards.push(null)
+   other.push({block:blockHand(block,pixels,dir),bands:[]})
+   progress('Mapping octave markers',t/duration)
+   continue
+  }
   const prior=cut?null:classic.at(-1),observed={},fit=locate(pixels,dir,prior,observed)
   if(cut||prior&&fit&&(Math.abs(fit.S-prior.S)>.14||Math.abs(fit.Y-prior.Y)>46))shot++
   cuts.push(shot)
@@ -184,12 +193,25 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
  // or finger evidence through a blend or a physical camera cut.
  const cropped=stableInlays(other.map(x=>x.inlays),shots.map((s,i)=>s+'-'+cuts[i]),new Set())
  const fallback=instrumentOnly(classic,other,shots,mixed,wire)
- const maps=samples.map((_,i)=>{
+ const maps=steadyBlocks(samples.map((_,i)=>{
+  const block=other[i].block
+  if(block&&!mixed.has(i)){
+   const nearby=other.slice(Math.max(0,i-6),i+7).filter((o,k)=>{
+    const j=Math.max(0,i-6)+k
+    return j!==i&&shots[j]===shots[i]&&!mixed.has(j)&&o.block&&
+     Math.abs(o.block.wires[11]-block.wires[11])<30&&Math.abs(o.block.m-block.m)<.06
+   })
+   if(nearby.length){
+    const widths=[block.width,...nearby.map(o=>o.block.width)].sort((a,b)=>a-b)
+    const width=widths[Math.floor(widths.length*.70)]
+    return {...block,width,c:block.c+.4*(width-block.width)}
+   }
+  }
   if(!mixed.has(i))return grids[i]??cropped[i]??fallback[i]
   if(!cropped[i]||cropped[i].profileFit)return null
   const {hand,index,thumb,shadow,...geometry}=cropped[i]
   return {...geometry,blend:true}
- })
+ }),samples,shots)
  {
   const carried=propagateNumbers(maps,shots,mixed,samples)
   for(let i=0;i<maps.length;i++)maps[i]=carried.maps[i]
@@ -201,7 +223,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   let rank=0,index
   for(j=i;j<shots.length&&shots[j]===shots[i]&&samples[j]-samples[i]<1.2;j++){
    const b=maps[j]
-   if(!b?.wires?.length||b.blend||b.heldGrid||b.profileFit||b.limited||b.nut-b.heel<(b.short?45:80))continue
+   if(b?.block||!b?.wires?.length||b.blend||b.heldGrid||b.profileFit||b.limited||b.nut-b.heel<(b.short?45:80))continue
    const quality=(numberedBoard(b)?10:0)+(b.twelve!=null?6:0)+(b.partial?0:5)+Math.min(8,b.support||0)+
      Math.min(22,b.wires.length-(b.inferred?.length||0))+(b.edge?2:0)
    if(quality>rank){rank=quality;index=j}

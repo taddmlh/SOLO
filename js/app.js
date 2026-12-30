@@ -1,3 +1,4 @@
+import {alignedPitch} from './block.js'
 import {noteTrail} from './trail.js'
 import {overlayPoint,handOnBoard} from './board.js'
 import {wire,scanVideo,gridSource,edgeContact} from './vision.js'
@@ -604,13 +605,18 @@ async function analyse(blob,calibrate=false,stem=null){
  return g.getImageData(0,0,600,450).data
  }
  const {samples,shots,mixed,classic,other,grids,maps,track:trackBoard,finish:finishBoards}=await scanVideo(v.duration,dir,sample,
-  (label,n)=>$('status').textContent=label+' · '+Math.round(n*100)+'%',timeline)
+  (label,n)=>$('status').textContent=label+' · '+Math.round(n*100)+'%',timeline,v.videoHeight>v.videoWidth)
  // Raw detector output for validation. Kept in memory only, never saved.
  rawTrack=samples.map((_,i)=>({classic:classic[i],grid:grids[i],glints:other[i].glints,short:other[i].short,inlays:other[i].inlays,angle:other[i].angle,nut:other[i].nut,outline:other[i].outline}))
  // Re-read pixels only after the entire instrument track has been resolved.
  // Keep geometry and small hand estimates, never the decoded movie in RAM.
  for(let i=0;i<samples.length;i++){
   if(mixed.has(i)){
+   hands.push(null);rough.push(null);prevRaw=prevPixels=null
+   continue
+  }
+  // Octave grids already have a direct hand observation from the same pixels.
+  if(maps[i]?.block){
    hands.push(null);rough.push(null);prevRaw=prevPixels=null
    continue
   }
@@ -741,6 +747,7 @@ async function analyse(blob,calibrate=false,stem=null){
  })
  reconstruct(visual,frames,threshold,samples,shots)
  frameTrack=visual.length?{times:samples,rows:visual,estimated:!timestamps,annotations}:null
+ if(full&&visual.some(r=>r[17]?.block))alignedPitch(frames,frames.map((_,i)=>visual[frameIndex(samples,i*.03)]),strings,offset,low)
  let rows=frames.map(([f,p],i)=>{
  const r=visual[frameIndex(samples,i*.03)]?.slice()??Array(19).fill(null)
  if(!visual.length){r[6]=true;r[11]='audio'}
@@ -1474,7 +1481,14 @@ function drawMap(t){
   for(const f of boardMap.partial?[]:[3,5,7,9,12,15,17]){
    if(f<=(boardMap.first||0))continue
    if(!wires[f-1])break
-   const [x,y]=point((wires[f-2]+wires[f-1])/2,-13)
+   const [x,y]=point((wires[f-2]+wires[f-1])/2,boardMap.block?-7:-13)
+   if(boardMap.block){
+    const scale=.75*v.videoWidth/v.videoHeight
+    oc.save();oc.translate(x,y);oc.scale(1,scale);oc.font='bold 12px monospace'
+    oc.fillStyle='#101820dc';oc.fillRect(-9,-9,18,16)
+    oc.fillStyle=f===12?'#8df6ce':'white';oc.fillText(f,0,3)
+    oc.restore();continue
+   }
    oc.fillStyle='#101820dc';oc.fillRect(x-7,y-7,14,12)
    oc.fillStyle='white';oc.fillText(f,x,y+2)
   }
@@ -1496,7 +1510,12 @@ function drawMap(t){
     oc.closePath();oc.fill()
    }
    oc.strokeStyle='#8df6ce';oc.beginPath()
-   oc.arc(flip?599-hand:hand,m*hand+c,width*.57,0,Math.PI*2);oc.stroke()
+   if(boardMap.block){
+    oc.save();oc.translate(flip?599-hand:hand,m*hand+c)
+    oc.scale(1,.75*v.videoWidth/v.videoHeight)
+    oc.arc(0,0,width*1.05,0,Math.PI*2);oc.restore()
+   }else oc.arc(flip?599-hand:hand,m*hand+c,width*.57,0,Math.PI*2)
+   oc.stroke()
    if(thumb!=null){
     oc.fillStyle='#ffbf77';oc.beginPath();// Saved inlay thumbs include a half-width offset from the original renderer.
     oc.arc(...point(boardMap.inlays?thumb-width*lean/2:thumb,-5),4,0,Math.PI*2);oc.fill()
@@ -1835,7 +1854,7 @@ function reference(e,t){
  $('refStart').textContent=e?.m?stamp(e.t):'—'
  $('noteFrame').textContent=e?.m&&e.frameNumber?(e.frameEstimated?'≈ ':'')+e.frameNumber+' · '+stamp(e.frameStart):'—'
  $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
- $('refTrace').textContent=d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
+ $('refTrace').textContent=d?.[13]==='harmonic'?'Harmonics · mapped range':d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(visualRow(t),t)
  const lower=e?.originalMidi||d?.[15]&&e?.m===d[0]-12
  if(e?.thumbBass&&!e.fixed)$('refTrace').textContent='Bass peak + thumb · inferred'
@@ -2061,7 +2080,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='28.2'
+const currentModel='28.3'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2329,7 +2348,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='28.2')return message('SOLO 28.2 is current.')
+ if(live.version==='28.3')return message('SOLO 28.3 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting
