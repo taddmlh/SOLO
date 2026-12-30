@@ -3,7 +3,7 @@
 import {fitEdges,glintGrid,overlayPoint,guitarModel,stableInlays,instrumentOnly,boardTrack,numberedBoard} from './board.js'
 import {outlineBoard,angledBoard,nutBoard,mapleBoard} from './angled.js'
 import {videoTimeline} from './frames.js'
-import {octaveBlock,blockHand,steadyBlocks} from './block.js'
+import {octaveBlock,blockHand,steadyBlocks,fixedGraphics} from './block.js'
 import {wideBoards} from './wide.js'
 import {supported} from './plausible.js'
 import {propagateNumbers,numberFromInlays,withNumbers,extendRun,labelRun} from './numbering.js'
@@ -163,13 +163,15 @@ function fades(scenes,shots,times){
 
 export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=videoTimeline(null,duration),portrait=false){
  const guitar=guitarModel(),boards=[],classic=[],samples=[],other=[],scenes=[],cuts=[]
+ const mask=portrait&&dir!==2?await fixedGraphics(timeline,sample):null
+ const read=async t=>mask?mask(await sample(t)):sample(t)
  let shot=0
  if(dir!==2)for(const t of timeline){
-  const pixels=await sample(t),scene=signature(pixels)
+  const pixels=await read(t),scene=signature(pixels)
   samples.push(t)
   const cut=changedScene(scenes.at(-1),scene)
   scenes.push(scene)
-  const block=portrait&&octaveBlock(pixels,dir)
+  const block=portrait&&octaveBlock(pixels,dir,cut?null:other.at(-1)?.block)
   if(block){
    if(cut)shot++
    cuts.push(shot);classic.push(null);boards.push(null)
@@ -231,7 +233,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   if(index!=null)refs.push({index,rank,shot:shots[index]})
  }
  for(const [k,ref] of refs.entries()){
-  const b=maps[ref.index],pixels=await sample(samples[ref.index])
+  const b=maps[ref.index],pixels=await read(samples[ref.index])
   // A grid that does not sit on real wires must never be copied.
   ref.points=supported(b,pixels,dir)?landmarks(b,pixels,dir):[]
   progress('Calibrating necks',(k+1)/refs.length)
@@ -314,7 +316,7 @@ export async function scanVideo(duration,dir,sample,progress=()=>{},timeline=vid
   for(let i=0;i<maps.length;i++)maps[i]=carried.maps[i]
   return votes
  }
- return {samples,shots,mixed,classic,other,grids,maps,track,finish,references:valid.length}
+ return {read,samples,shots,mixed,classic,other,grids,maps,track,finish,references:valid.length}
 }
 
 // Only one greyscale frame plus small, contrast-normalised patches are

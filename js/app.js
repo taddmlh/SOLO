@@ -1,3 +1,4 @@
+import {compareGuitar} from './fusion.js'
 import {alignedPitch} from './block.js'
 import {noteTrail} from './trail.js'
 import {overlayPoint,handOnBoard} from './board.js'
@@ -604,7 +605,7 @@ async function analyse(blob,calibrate=false,stem=null){
  g.drawImage(v,0,0,600,450)
  return g.getImageData(0,0,600,450).data
  }
- const {samples,shots,mixed,classic,other,grids,maps,track:trackBoard,finish:finishBoards}=await scanVideo(v.duration,dir,sample,
+ const {read:readClean,samples,shots,mixed,classic,other,grids,maps,track:trackBoard,finish:finishBoards}=await scanVideo(v.duration,dir,sample,
   (label,n)=>$('status').textContent=label+' · '+Math.round(n*100)+'%',timeline,v.videoHeight>v.videoWidth)
  // Raw detector output for validation. Kept in memory only, never saved.
  rawTrack=samples.map((_,i)=>({classic:classic[i],grid:grids[i],glints:other[i].glints,short:other[i].short,inlays:other[i].inlays,angle:other[i].angle,nut:other[i].nut,outline:other[i].outline}))
@@ -620,7 +621,7 @@ async function analyse(blob,calibrate=false,stem=null){
    hands.push(null);rough.push(null);prevRaw=prevPixels=null
    continue
   }
-  const pixels=await sample(samples[i])
+  const pixels=await readClean(samples[i])
   trackBoard(i,pixels)
   // A grid rejected by the wire check must not place the hand either.
   const grid=maps[i]?.motion||!maps[i]?null:grids[i]
@@ -673,9 +674,9 @@ async function analyse(blob,calibrate=false,stem=null){
  views=classify(hands,shots,mode,mixed,samples)
  $('status').textContent='Preparing soundtrack'
 
- let s=stem||await deadline(readSamples(blob,calibrate),45000,'Timed out reading the soundtrack. Try a shorter video.'),frames=[],low=+$('cut').value
- if(!stem)await analyseMix(s)
- let full=!demo&&!stem&&$('band').selectedIndex===0
+ let s=await deadline(readSamples(blob,calibrate),45000,'Timed out reading the soundtrack. Try a shorter video.'),frames=[],low=+$('cut').value
+ await analyseMix(s)
+ let full=!demo&&$('band').selectedIndex===0
  audioMode=full?(s.side?'Band · stereo':'Band · mono'):'Solo'
  $('status').textContent='Audio evidence · '+audioMode
  for(let k=0;k<s.length;k+=360){frames.push(spectral(s,k,low,full?s.side:null));if(frames.length%150===0)await new Promise(r=>setTimeout(r,0))}
@@ -781,9 +782,10 @@ async function analyse(blob,calibrate=false,stem=null){
  for(let i=0;i<rows.length;i++){
   rows[i][14]=lines(frames[i][3],offset)
   if(rows[i][15]?.angled)rows[i][16]=upperLines(frames[i][4]?.length?frames[i][4]:frames[i][3],offset)
-  if(stem)rows[i][13]='stem'
+  rows[i][19]=(frames[i][4]?.length?frames[i][4]:frames[i][3].slice().sort((a,b)=>b[1]-a[1]).slice(0,12)).map(x=>pitchOf(x[0]))
  }
- return resolveBassConflicts(rows,frames,offset)
+ resolveBassConflicts(rows,frames,offset)
+ return stem?verifyGuitar(rows,stem,0,v.duration,offset,text=>$('status').textContent=text):rows
 }
 
 let curve=[],bends=[]
@@ -1275,7 +1277,7 @@ async function load(file,re=false,prime=true,saved=null){
  dataWasConcert=data.some(r=>r[11]==='review')
  indexShots(saved?data.map(d=>d.slice()):data)
  displayPattern(saved?saved.pattern:fitPattern(data))
- audioMode=saved?saved.audioMode:stem?'Guitar stem':demo&&!re?'Solo · prepared':audioMode
+ audioMode=saved?saved.audioMode:stem?'Guitar + mix':demo&&!re?'Solo · prepared':audioMode
  freshStudy=re||!!saved?.fresh
  trackDirection=$('direction').selectedIndex
  trackingVersion=saved?(saved.trackingVersion||'unknown'):currentModel
@@ -1854,7 +1856,7 @@ function reference(e,t){
  $('refStart').textContent=e?.m?stamp(e.t):'—'
  $('noteFrame').textContent=e?.m&&e.frameNumber?(e.frameEstimated?'≈ ':'')+e.frameNumber+' · '+stamp(e.frameStart):'—'
  $('refHz').textContent=d?.[0]&&d[3]?Math.round(d[3])+' Hz · '+name(d[0]):'—'
- $('refTrace').textContent=d?.[13]==='harmonic'?'Harmonics · mapped range':d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
+ $('refTrace').textContent=d?.[20]?d[20]:d?.[13]==='harmonic'?'Harmonics · mapped range':d?.[13]==='stem'?'Guitar stem':d?.[13]==='bridge'?'Brief gap · estimated':d?.[13]==='follow'?'Sustain · original mix':d?.[0]?'Lead detection':'—'
  shotStatus(visualRow(t),t)
  const lower=e?.originalMidi||d?.[15]&&e?.m===d[0]-12
  if(e?.thumbBass&&!e.fixed)$('refTrace').textContent='Bass peak + thumb · inferred'
@@ -2080,7 +2082,7 @@ const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.messag
 for(const [id,pane] of [['library','shelf'],['panel','lab']])$(id).onclick=()=>{
  $(pane).hidden=!$(pane).hidden;$(id).setAttribute('aria-expanded',String(!$(pane).hidden))
 }
-const currentModel='28.3'
+const currentModel='28.4'
 let modelVersion=currentModel,trackingVersion=currentModel
 function captureResult(){
  return {data,frameTrack,events,curve,bends,slides,vib,vibratos,harmony,views,pattern,history,analysisOffset,
@@ -2294,6 +2296,15 @@ async function guitarSamples(wav,progress){
  }
  return result
 }
+async function verifyGuitar(rows,s,a,b,offset,progress){
+ const frames=[]
+ for(let k=0;k<s.length;k+=360){
+  const frame=spectral(s,k,+$('cut').value)
+  frames.push([frame[0],frame[1],lines(frame[3],offset),rows[Math.round((a+k/12000)/.03)]?.[15]?.angled?upperLines(frame[3],offset):null])
+  if(frames.length%60===0){progress('Analysing guitar · '+Math.round(k/s.length*100)+'%');await new Promise(r=>setTimeout(r,0))}
+ }
+ return compareGuitar(rows,frames,a,b,offset,strings)
+}
 $('apply').onclick=guard(async()=>{
  if(!isolated||busy||separating)return
  const [a,b]=region
@@ -2307,28 +2318,11 @@ $('apply').onclick=guard(async()=>{
  const original=data,oldMode=audioMode,prior=baseline
  try{
  progress('Reading guitar…')
- const s=await guitarSamples(isolated,progress),frames=[]
- let gate=0
- for(let k=0;k<s.length;k+=360){
-  const frame=spectral(s,k,+$('cut').value)
-  gate=Math.max(gate,frame[1]);frames.push([frame[0],frame[1],lines(frame[3],analysisOffset),data[Math.round((a+k/12000)/.03)]?.[15]?.angled?upperLines(frame[3],analysisOffset):null])
-  if(frames.length%60===0){progress('Analysing guitar · '+Math.round(k/s.length*100)+'%');await new Promise(r=>setTimeout(r,0))}
- }
- if(!gate)throw Error('No guitar audio detected. Check the isolated track.')
- gate*=.045
- const updated=data.map(r=>r.slice())
- let voiced=0
- for(let i=Math.ceil(a/.03);i<updated.length&&i*.03<b;i++){
-  const [f,level,evidence,upper]=frames[Math.min(frames.length-1,Math.round((i*.03-a)/.03))]||[0,0]
-  const d=updated[i],m=level>gate&&f?Math.round(69+12*Math.log2(f/440)-analysisOffset):0
-  if(m)voiced++
-  d[0]=m;d[3]=m?f:0;d[13]='stem';d[14]=evidence;d[16]=upper
- }
- if(!voiced)throw Error('No lead detected in this phrase. Try a wider selection.')
+ const updated=await verifyGuitar(data,await guitarSamples(isolated,progress),a,b,analysisOffset,progress)
  progress('Updating tablature…')
  await new Promise(r=>setTimeout(r,0))
  baseline??={data:original,audioMode}
- data=updated;audioMode='Guitar · '+stamp(a);refreshRows()
+ data=updated;audioMode='Guitar + mix · '+stamp(a);refreshRows()
  const n=events.filter(e=>e.m&&e.t<b&&e.end>a).length
  if(!n)throw Error('No playable notes in this range. Try a wider selection.')
  const count=n+(n===1?' note':' notes')
@@ -2348,7 +2342,7 @@ $('update').onclick=guard(async()=>{
  if(busy||separating)return
  const reg=await registration;if(!reg)throw Error('Updates need HTTPS or localhost.')
  const live=await fetch('./build.json',{cache:'no-store'}).then(x=>x.json())
- if(live.version==='28.3')return message('SOLO 28.3 is current.')
+ if(live.version==='28.4')return message('SOLO 28.4 is current.')
  if(blob&&data.length)await saveStudy()
  await reg.update()
  const sw=reg.installing||reg.waiting

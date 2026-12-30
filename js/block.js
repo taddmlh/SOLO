@@ -1,6 +1,6 @@
 // Portrait close-ups with a contrasting wood block spanning the octave.
 // Work in the same 600 x 450 coordinates as overlayPoint.
-export function octaveBlock(px,flip=0){
+export function octaveBlock(px,flip=0,prior=null){
  const rgb=(x,y)=>4*(600*Math.round(y)+(flip?599-Math.round(x):Math.round(x)))
  const light=(x,y)=>px[rgb(x,y)+1]||0
  const patches=[]
@@ -31,8 +31,12 @@ export function octaveBlock(px,flip=0){
   if(board)return board
   if(tried.length===4)break
  }
+ if(prior?.block&&(prior.age||0)<60){
+  const X=Math.round((prior.wires[10]+prior.wires[11])/2)
+  return fitBlock({X,Y:Math.round(prior.m*X+prior.c),H:prior.width-1},true)
+ }
  return null
- function fitBlock({X,Y,H}){
+ function fitBlock({X,Y,H},follow=false){
  // Fit the bass string as a continuous ridge across the block.
  let m,top,best=0
  for(let slope=-.15;slope<=.21;slope+=.005)for(let j=-6;j<=8;j++){
@@ -44,8 +48,8 @@ export function octaveBlock(px,flip=0){
   }
   if(score>best){best=score;m=slope;top=y}
  }
- if(best<3500)return null
- const width=H+1,c=top+width*.40-m*X
+ if(best<(follow?1600:2700))return null
+ const width=follow?prior.width:H+1,c=top+width*.40-m*X
  // Follow bright transverse metal ridges. Solve for wire lean separately
  // from the string slope because the portrait image has unequal scales.
  let fit=null
@@ -66,10 +70,13 @@ export function octaveBlock(px,flip=0){
   for(let x=4;x<598;x++)if(ridge[x]>9&&ridge[x]>=ridge[x-1]&&ridge[x]>ridge[x+1])peaks.push(x)
   // Fit a perspective projection of equal-tempered spacing to both
   // sides of the marker. No finger or pitch evidence enters this fit.
-  for(const a of peaks.filter(x=>x<X&&x>X-width*.65)){
+  const starts=follow?Array.from({length:17},(_,i)=>prior.wires[11]+i-8):peaks.filter(x=>x<X&&x>X-width*.65)
+  if(follow&&Math.abs(lean-prior.lean)>.18)continue
+  for(const a of starts){
    for(let d=width*.4;d<width*.94;d+=.35){
-    if(Math.abs(a+d*.54-X)>width*.28)continue
+    if(follow?Math.abs(d-prior.pitchStep)>1.25:Math.abs(a+d*.54-X)>width*.28)continue
     for(let k=.005;k<.081;k+=.0025){
+     if(follow&&Math.abs(k-prior.warp)>.009)continue
      let score=0,l=0,r=0
      for(let i=2;i<23;i++){
       const x=Math.round(a-d*offsets[i]/(1+k*offsets[i]))
@@ -78,7 +85,8 @@ export function octaveBlock(px,flip=0){
       if(value>9){if(i>11)l++;if(i<11)r++}
       score+=Math.min(30,value)
      }
-     if(l>=7&&r>=2&&l+r>=13&&score>(fit?.score||0))fit={a,d,k,lean,score,l,r}
+     if(follow)score-=Math.abs(a-prior.wires[11])*3
+     if((follow?l>=4&&r>=3&&l+r>=10:l>=7&&r>=2&&l+r>=13)&&score>(fit?.score||0))fit={a,d,k,lean,score,l,r}
     }
    }
   }
@@ -88,7 +96,7 @@ export function octaveBlock(px,flip=0){
  const wires=offsets.map(z=>a-d*z/(1+k*z))
  const first=wires.findIndex(x=>x<599)+1
  if(!first||first>9||wires.at(-1)<5)return null
- return {m,c,width,lean,wires,first,heel:wires.at(-1),nut:wires[first-1],inlays:true,block:true,flip,support:fit.l+fit.r}
+ return {m,c,width,lean,wires,first,heel:wires.at(-1),nut:wires[first-1],inlays:true,block:true,flip,support:fit.l+fit.r,pitchStep:d,warp:k,...(follow?{age:(prior.age||0)+1,numberedBy:{tracked:true}}:{})}
 }
 }
 
@@ -96,20 +104,30 @@ export function octaveBlock(px,flip=0){
 // forearm above the bass edge and the picking hand beyond the last fret.
 export function blockHand(board,px,flip=0){
  const {m,c,lean,width,wires,heel}=board
- const contacts=[]
- for(let x=Math.ceil(heel+width);x<598;x+=2){
+ const hits=[]
+ for(let x=Math.ceil(heel+width*.45);x<598;x+=2){
   let fingers=0,below=0
-  for(let h=0;h<width*.85;h++){
+  for(let h=0;h<width*1.03;h++){
    const u=Math.round(x+h*lean),v=Math.round(m*u+c+h)
    if(u<0||u>=600||v<0||v>=450)continue
    const i=4*(600*v+(flip?599-u:u)),r=px[i],g=px[i+1],b=px[i+2]
    if(r>85&&r>g*1.13&&b>43&&b>g*.65&&r-b>18){
-    if(h<width*.43)fingers++
+    if(h<width*.52)fingers++
     else below++
    }
   }
-  if(fingers>=width*.09&&below>=width*.1)contacts.push(x)
+  if(fingers>=width*.06&&below>=width*.08)hits.push(x)
  }
+ // Isolated metal reflections repeat at wire intervals. Require a dense
+ // patch before grouping adjacent fingertips across small gaps.
+ const clusters=[]
+ for(let i=0;i<hits.length;i++){
+  const x=hits[i]
+  if(hits.slice(Math.max(0,i-4),i+5).filter(y=>Math.abs(x-y)<=8).length<4)continue
+  if(!clusters.length||x-clusters.at(-1).at(-1)>width*.72)clusters.push([])
+  clusters.at(-1).push(x)
+ }
+ const contacts=clusters.sort((a,b)=>b.length-a.length)[0]||[]
  if(contacts.length<5)return board
  const hand=contacts[Math.floor(contacts.length*.5)]
  const edge=contacts[Math.floor(contacts.length*.9)]
@@ -189,4 +207,32 @@ export function steadyBlocks(maps,times,shots){
   at=times[i]
   return {...b,rawIndex:b.index,index:last}
  })
+}
+
+// Screen-space captions and controls stay bright and neutral at the same
+// pixels while the instrument moves. Preserve the gaps between glyphs.
+export async function fixedGraphics(times,sample){
+ if(times.length<15)return null
+ const votes=new Uint8Array(600*450)
+ for(let k=0;k<9;k++){
+  const frame=await sample(times[Math.floor((times.length-1)*(k+.5)/9)])
+  for(let j=0;j<votes.length;j++){
+   const i=j*4,r=frame[i],g=frame[i+1],b=frame[i+2]
+   if(g>164&&Math.max(r,g,b)-Math.min(r,g,b)<34)votes[j]++
+  }
+ }
+ const excluded=new Set()
+ for(let i=601;i<votes.length-601;i++){
+  if(votes[i]<8)continue
+  if(votes[i-1]<7&&votes[i+1]<7&&votes[i-600]<7&&votes[i+600]<7)continue
+  for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++)excluded.add(4*(i+600*y+x))
+ }
+ if(excluded.size<60||excluded.size>votes.length*.18)return null
+ const indices=Array.from(excluded)
+ return frame=>{
+  // Never mutate decoder buffers or the image used for playback.
+  const clean=new Uint8ClampedArray(frame)
+  for(const j of indices)clean[j]=clean[j+1]=clean[j+2]=32
+  return clean
+ }
 }

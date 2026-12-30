@@ -41,3 +41,11 @@ const stable=steadyBlocks(indices.map(index=>({block:true,index})),indices.map((
 assert.equal(stable[3].index,4)
 assert.equal(stable[3].rawIndex,5)
 assert.equal(stable.at(-1).index,2)
+import {fixedGraphics} from '../js/block.js'
+const caption=new Uint8ClampedArray(600*450*4)
+caption.fill(240,40000,40200)
+const mask=await fixedGraphics(Array.from({length:30},(_,i)=>i),()=>caption)
+assert.equal(mask(caption)[40000],32)
+assert.equal(caption[40000],240)
+assert.equal(mask(caption)[50000],0)
+assert.equal(await fixedGraphics([0],()=>caption),null)
